@@ -352,6 +352,8 @@ async fn tighten(
     if b.view_limit.is_some_and(|n| !(1..=MAX_VIEWS).contains(&n)) {
         return bad(format!("Choose a view limit from 1 to {MAX_VIEWS}."));
     }
+    // Before anything changes, as the answer needs the key.
+    vault::require(&st, uid).await?;
     match rows::tighten(&st.db, uid, id, b.expires_at, b.view_limit).await? {
         Tightened::Yes => {}
         Tightened::NotFound => return Err(AppError::NotFound),

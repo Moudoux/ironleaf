@@ -927,6 +927,20 @@ async fn an_owner_can_only_tighten() {
     assert_eq!(b["last_view"], true);
 }
 
+/// Not changed and then refused: the answer needs the key.
+#[tokio::test]
+async fn tightening_while_locked_changes_nothing() {
+    let h = harness().await;
+    let me = sign_in_unlocked(&h, "alice").await;
+    let (id, _) = share(&h, &me, json!({})).await;
+    vault::lock(&h.state, user_id(&h, "alice").await).await;
+    let path = format!("/api/secrets/{id}");
+    let (s, _) = send_json(&h, "PATCH", &path, &me, json!({ "view_limit": 5 })).await;
+    assert_eq!(s, StatusCode::LOCKED);
+    unlock(&h, &me, "passphrase", PASSPHRASE).await;
+    assert_eq!(details(&h, &me, id).await["view_limit"], Value::Null);
+}
+
 /// The same rules in the database, whatever the code does.
 #[tokio::test]
 async fn the_database_refuses_to_loosen_anything() {
