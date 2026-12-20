@@ -1,0 +1,14 @@
+.git
+.github
+target
+data
+.pnpm-store
+web/node_modules
+web/dist
+*.key
+*.db
+*.db-*
+.env
+secrets
+compose.yaml
+scratch

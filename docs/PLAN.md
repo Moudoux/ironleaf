@@ -1,0 +1,351 @@
+# Ironleaf: plan
+
+Status: **agreed 2026-12-20**, milestones 1 and 2 built. This file is the source of truth for the design;
+update it when a decision changes.
+
+Ironleaf is a small web app for sharing secrets (text and files) that destroy themselves. It runs
+on a Raspberry Pi 4, reachable over the LAN and the tailnet only, and is signed in to with
+Pocket ID.
+
+## 1. Decisions
+
+All made on 2026-12-20.
+
+| Topic | Decision |
+|---|---|
+| Links and the vault | A link works only while its owner's vault is unlocked |
+| Backups | None. Nothing of Ironleaf's goes into the Pi's backup |
+| Who may create | Everyone who can sign in. Pocket ID controls who that is |
+| Limits | 100 MB per secret, 1 GB per user, 24 hours as the default lifetime |
+| Repo | Public, `Moudoux/ironleaf`, MIT |
+| Look | Autumn |
+| Switchboard | Yes. The server URL is deployment config and can't be changed in the web app |
+
+Section 15 lists what differs from the original handoff.
+
+## 2. Invariants (never break these)
+
+1. **No unlocked owner, no contents.** Every path to a secret's contents goes through the owner's
+   data key, which is only in memory. The disk, the server key and the link together can't open a
+   secret.
+2. **Every secret dies.** At most 30 days after it is published, enforced by a database
+   constraint. Nothing can extend a secret's life or loosen its rules.
+3. **Expiry and view limits are checked on access**, in the transaction that counts the view. The
+   background sweeper only cleans up.
+4. **No plaintext on disk**: not in the database, blobs, temporary files, logs or nginx's buffers.
+5. **No link tokens or passwords in URLs the server sees, or in logs.**
+6. **Uploaded files are never rendered** on the app's origin, only downloaded.
+7. **Users are separate.** There is no admin, and nobody can list or open another user's secrets.
+
+## 3. What it protects, and what it doesn't
+
+Protects against:
+
+- a stolen disk or copied database, even with the server key file and the link;
+- someone who finds a link after the secret is gone;
+- someone with a link but without the sign-in or password it asks for.
+
+Does not protect against:
+
+- **someone who controls the running server while an owner is unlocked.** The server decrypts
+  secrets to serve them. This is not end-to-end encryption, and the README must say so;
+- a recipient who copies what they were shown;
+- someone who recovers deleted blocks from the SSD **and** can unlock the owner's vault.
+  Destruction deletes the secret's key and files, but an SSD can keep old blocks for a while.
+
+## 4. Vault
+
+Ported from Ferrofluid (`crates/ferrofluid-server/src/vault/`), without its search index and sync
+workers.
+
+- One random 32-byte data key (DEK) per user, wrapped by each way to unlock: passkey (PRF),
+  passphrase or recovery code. Each wrapped copy is sealed again with the server key.
+- Signing in and unlocking are separate. An unlocked vault stays unlocked after the owner signs
+  out or closes the browser, until "Lock now" or a server restart.
+- **No auto-lock when idle**, unlike Ferrofluid: it would take the owner's links offline.
+- **Locking takes effect at once**: new reveals are refused, download grants are dropped, and
+  downloads in progress stop at the next chunk.
+- **A replaced or removed way to unlock is gone from the disk too:** the WAL is emptied after each,
+  so an old recovery code can't open an old copy of the key.
+- Resetting a vault destroys all of that user's secrets and audit logs.
+- Someone who signs in only to view a secret is never sent through vault setup. Setup starts when
+  they first create a secret or save the settings that need it.
+
+**After every restart or update, all links stop working until each owner unlocks.** The app says
+so when someone creates their first secret, and the dashboard shows whether links are online.
+
+## 5. Encryption
+
+XChaCha20-Poly1305 throughout, in the format the other apps use: `[version][nonce][ciphertext+tag]`,
+with associated data naming the row. The Pi 4 has no AES instructions, so ChaCha20 is the fast
+choice.
+
+| Item | Sealed with |
+|---|---|
+| The secret's content key (CEK, 32 random bytes) | Owner's DEK |
+| Text and files | CEK, through a separate HKDF key per blob |
+| File names and types | CEK |
+| Label (the owner's private name for the secret) | Owner's DEK |
+| Link token, so the owner can copy the link again | Owner's DEK |
+| Password verifier (Argon2id) | Owner's DEK |
+| Audit events | Owner's DEK (server key while locked, see section 9) |
+| Switchboard token | Server key (see section 10) |
+
+- **The link is not a key.** Contents always need the DEK, so wrapping the CEK with the link and
+  password as well would add no protection. The link token only proves the right to ask, and the
+  password is a check by the server. Sealing the password verifier means a stolen disk can't be
+  used to guess it.
+- **Files are sealed in 64 KiB chunks** with the STREAM construction: the chunk number and a
+  last-chunk marker are part of each nonce, so chunks can't be reordered, dropped or cut short.
+  Files stream through without being held in memory.
+- STREAM is RustCrypto's `aead-stream` (agreed 2026-12-20): `EncryptorBE32` and `DecryptorBE32`
+  with a 19-byte nonce prefix. Checked in the source of 0.6.0: it depends only on `aead` 0.6, which
+  `chacha20poly1305` 0.11 already uses, so it adds one crate.
+
+Readable on disk without any key: who owns a secret, the times it was created, published, expires
+and was destroyed, view counts and limits, who may view it, whether it has a password, the number
+and sizes of its files, and when audit events happened. The README carries this list.
+
+## 6. Links and viewing
+
+A link is `https://ironleaf.devops.lan/s#<token>`, with 32 random bytes as the token.
+
+- Browsers don't send the part after `#`. The page sends it in a POST body, so it stays out of
+  URLs, access logs and `Referer`.
+- The database holds the token's SHA-256 and looks secrets up by it. A wrong link, an expired
+  secret and a destroyed one all give the same "not found".
+- **Sign-in would lose the fragment.** The page first moves the token into `sessionStorage` and
+  clears it from the address bar, then reads it back after Pocket ID returns to `/s`.
+
+What a visitor goes through:
+
+1. **Open.** The page sends the token and learns what is needed: sign-in, a password, or waiting
+   for the owner. It shows when the secret expires, and warns if this would be the last view.
+   Nothing is counted, so link previews and reloads are harmless.
+2. **Owner locked.** The page says "This secret is locked right now. Ask the person who sent it to
+   unlock Ironleaf", and checks again every 30 seconds while it's visible.
+3. **Reveal**, a deliberate click. The server checks, in order: the secret is live, the visitor
+   may view it, the vault is unlocked, the password is right. It decrypts the text, then counts
+   the view in a `BEGIN IMMEDIATE` transaction that checks expiry and views left again, and
+   only then answers.
+4. **Download.** A reveal also sets a 15-minute download grant: an `HttpOnly` cookie limited to
+   that view's path. Files can be fetched, and retried, without using another view.
+
+Other rules:
+
+- **Who can view:** anyone with the link, anyone signed in, or chosen people. Chosen people can
+  only be picked from those who have signed in to Ironleaf before, and are stored by user ID,
+  never by email.
+- The owner can open their own secret from the dashboard. It's logged but doesn't count as a view.
+- Text is shown as plain text with a copy button, with nothing rendered or turned into links.
+- Files are always sent as `application/octet-stream` attachments with `nosniff`.
+
+**Password guesses** are counted per secret before the check runs: 5 free, then one every 30
+seconds. They never destroy the secret, or anyone with the link could do that on purpose. Link
+passwords use a smaller Argon2id setting (19 MiB, 2 passes) and their own queue of one, so
+guessing can't hold up someone unlocking their vault.
+
+## 7. Creating a secret
+
+Options: private label, text, files, lifetime (1 hour, 1 day, 7 days, 30 days or custom), who can
+view, password, view limit (1 to 1000).
+
+1. `POST /api/secrets` with the options, text and the files' names and sizes. This makes a draft
+   and reserves its space against the quota, in one transaction.
+2. `PUT /api/secrets/{id}/files/{n}` with each file as the raw body. It is sealed as it arrives,
+   and refused if it's longer than declared.
+3. `POST /api/secrets/{id}/publish` starts the lifetime and returns the link.
+
+Drafts that aren't published within an hour are deleted, as are all drafts at startup.
+
+| Limit | Value |
+|---|---|
+| Text | 1 MiB |
+| Files per secret | 20 |
+| Total per secret | 100 MB |
+| Stored per user, drafts included | 1 GB |
+| Live secrets per user | 200 |
+| Free disk space that must remain | 20 GB |
+
+The Pi had 433 GB free on 2026-12-20. The size limits are environment variables.
+
+After publishing, an owner can revoke a secret, shorten its life or lower its view limit. They
+can't extend or loosen anything.
+
+## 8. Destruction
+
+A secret is destroyed by time, its last view, its owner, or a vault reset.
+
+- **Destroying** clears the sealed CEK, link token and its hash, password verifier and file names,
+  deletes the blobs, and records the reason. SQLite runs with `secure_delete`, and the WAL is
+  truncated afterwards.
+- **Last view:** no more reveals are possible, but the files stay until that view's grant ends, so
+  its downloads can finish. A running download gets at most one hour.
+- **Time and revoking** destroy at once and cut off any downloads.
+- **At startup** the server destroys everything expired or on its last view, and deletes blobs
+  that no live secret owns.
+- If a blob can't be deleted, the key is cleared anyway and the sweeper tries again.
+
+## 9. Audit log
+
+Each secret has a log that only its owner can read: created, opened, revealed, file downloaded,
+wrong password, refused (not one of the chosen people), tried while locked, settings changed,
+opened by the owner, revoked, and destroyed with the reason.
+
+Each event has the time, the visitor's name if signed in, their address and their browser.
+
+- **Views happen only while the vault is unlocked**, so events can be sealed with the DEK directly.
+  The handoff's post-quantum key pair isn't needed.
+- **Events while locked** (expiry, or someone trying the link) are sealed with the server key and
+  resealed with the DEK at the next unlock. Until then, someone with the disk and the server key
+  could read them.
+- Events are only recorded for a valid link. Repeated refusals and wrong passwords from one
+  visitor within 10 minutes are merged, with a count, and capped at 500 per secret. Reveals and
+  destruction are always recorded.
+- All tailnet devices reach the Pi from one address. The log shows "Tailnet" for it, and
+  never suggests that two anonymous visitors are the same person or different people.
+- The log, with the label, is kept for 90 days after the secret is destroyed.
+
+## 10. Switchboard
+
+`IRONLEAF_SWITCHBOARD_URL` sets the server and turns the feature on. The web app shows it but can't
+change it. Each user saves their own source token under Settings, where they can send a test and
+see how the last notification went. The client is ported from Ferrofluid's `notify.rs`: `POST
+/api/v1/notify`, no redirects, retries after 2 and 8 seconds, and the LAN CA trusted.
+
+| Notification | Default |
+|---|---|
+| **Someone is waiting**: a link was tried while your vault is locked (at most hourly per secret) | On |
+| A secret was viewed | On |
+| A secret was destroyed by its last view | On |
+| Repeated wrong passwords | On |
+| A secret expired | Off |
+| Your vault was opened with the recovery code | On |
+
+- Notifications never hold contents, file names, links or passwords. Including the label is a
+  setting, off by default, and it can't be included while the vault is locked.
+- **The token is sealed with the server key, not the DEK as in Ferrofluid.** Otherwise the most
+  useful notification, "someone is waiting", could never be sent. Someone with the disk and server
+  key could then send you fake Ironleaf notifications, but read nothing.
+
+## 11. Sign-in
+
+OIDC only, ported from Ferrofluid and Switchboard: authorisation code with PKCE, `state`, `nonce`,
+identity by `(issuer, sub)`. Anyone Pocket ID lets in gets an account on first sign-in.
+
+- Sessions last **7 days** rather than the usual 30. Removing someone in Pocket ID stops new
+  sign-ins, but a session they already have lasts until it ends.
+- The cookie is `__Host-` prefixed, `HttpOnly`, `SameSite=Lax`. Every request that changes
+  something needs a custom header, including those from visitors without a session.
+- A sign-in that fails returns to the app with `?sign_in=denied`, `expired` or `failed`, which the
+  sign-in screen explains.
+- Users can see their signed-in devices and sign them out, also while the vault is locked.
+- Signing in without a provider exists only with `IRONLEAF_DEV=1`, which the server refuses unless
+  the public URL is on localhost.
+- Link and sign-in endpoints are rate limited per address. The limit is generous, as all tailnet
+  devices share one.
+
+## 12. Server and data
+
+One Rust binary (axum, sqlx and SQLite) serves the API and the React app, in the kickstart layout
+with `crates/ironleaf-server` and `web/`. Commands: `serve`, `healthcheck`, `gen-key`, `version`.
+There are no `snapshot` or `check-backup` commands, as there are no backups.
+
+Budget: under 30 MB idle, 150 MB peak, `mem_limit` 256 MB.
+
+| Table | Holds |
+|---|---|
+| `users`, `sessions`, `oidc_pending` | As in Ferrofluid |
+| `vaults`, `unlockers`, `passkeys` | As in Ferrofluid |
+| `secrets` | Owner, state, token hash, sealed fields, access mode, view count and limit, times, size, reason for destruction |
+| `secret_viewers` | The chosen people for a secret |
+| `blobs` | One per text or file: random file name in `data/blobs/`, size, sealed name and type |
+| `events` | Secret, time, which key sealed it, sealed details |
+| `notify_settings` | Sealed Switchboard token and switches |
+| `meta` | Schema version, server key check |
+
+- `secrets.state` is `draft`, `live`, `closing` (last view used) or `destroyed`.
+- `CHECK (expires_at <= published_at + 2592000)` enforces the 30 days.
+- IDs use `AUTOINCREMENT`, so a new row never inherits an old one's log.
+- Every SQL statement has the 15-second limit from Ferrofluid's `sql_limit.rs`.
+
+Configuration, all `IRONLEAF_*`: `PUBLIC_URL`, `LISTEN`, `DATA_DIR`, `WEB_DIR`, `MASTER_KEY_FILE`,
+`OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET_FILE`, `OIDC_CA_FILE`, `TRUSTED_PROXIES`,
+`SWITCHBOARD_URL`, `MAX_SECRET_MB`, `MAX_USER_MB`, `MIN_FREE_GB`, `DEV`.
+
+**Dependencies:** only crates Ferrofluid already uses (without its mail crates) and kickstart's
+frontend set, plus `aead-stream`. Each is added when first used, so `Cargo.toml` is shorter until
+then.
+
+## 13. Look: autumn
+
+- Warm neutral greys instead of the usual cool ones, in light and dark.
+- A burnt-orange accent, around `oklch(0.58 0.15 48)`. It sits between the red used for errors and
+  Switchboard's amber; the warning colour moves towards yellow to stay distinct. Final values
+  come from a contrast check in both themes.
+- **Signature: every secret is a leaf.** It starts green and turns gold, russet and brown as its
+  time or views run out, whichever is closer. On destruction it falls and crumbles. The time and
+  views left are always written out too, so colour is never the only sign.
+- Long waits show a few drifting leaves. Reduced motion gets still ones.
+
+Screens: secrets list, create, secret details with its log, the viewer page, vault setup and
+unlock, settings. The viewer page must work well on a phone, where most links will be opened.
+
+## 14. Building it
+
+1. **Skeleton: built 2026-12-20.** Config, database, server key, health check, security headers, a
+   placeholder page, image and CI. It idles at about 12 MB in a debug build.
+2. **Sign-in and vault: built 2026-12-20**, with the setup and unlock screens, and settings for the
+   ways to unlock and the signed-in devices. Not yet tried against the real Pocket ID.
+3. **Text secrets:** create, view, expiry, view limits, passwords, revoking.
+4. **Files:** streaming upload and download, grants, quotas.
+5. **Audit log**, including events while locked.
+6. **Switchboard.**
+7. **Polish:** leaf animations, phone layout, README, arm64 image, hand-off.
+
+Tests that matter most, each shown to fail without the protection it tests:
+
+- 50 simultaneous reveals of a secret with one view left: exactly one succeeds.
+- Simultaneous password guesses can't pass the limit.
+- Expiry holds with the sweeper stopped.
+- Locking stops reveals and cuts off a running download.
+- A second user can't see, open, change or read the log of someone else's secret.
+- Every kind of dead link gives an identical answer.
+- A known marker in the text, file, file name, label and password appears nowhere in `data/`, in
+  memory-backed or temporary files, or in the logs.
+- Files with chunks swapped, dropped or cut short are refused.
+- The link survives a full sign-in through a mock provider, in a real browser.
+
+### Hand-off for system-config
+
+Nothing is deployed from this project. The changes to make there:
+
+1. **Image** pinned in `pi/versions.yaml` after CI publishes it.
+2. **Secrets** in `secrets/services.yaml`: `master_key`, `oidc_client_id` and
+   `oidc_client_secret`, with matching cases in `extract-secrets.sh`.
+3. **Pocket ID client** with the callback `https://ironleaf.devops.lan/auth/callback` and PKCE.
+   Its allowed groups decide who can use Ironleaf.
+4. **Stack** `stacks/ironleaf`, modelled on Ferrofluid's: own `ironleaf` network, hardening block,
+   `IRONLEAF_SWITCHBOARD_URL: https://notifications.devops.lan`.
+5. **nginx site** with `client_max_body_size 101m`, `proxy_request_buffering off` and
+   `proxy_buffering off`, so nginx never writes plaintext to disk. Plus its `include`, the network
+   in the proxy's `compose.yml`, and `X-Forwarded-For` set as for Ferrofluid.
+6. **Backup:** add nothing to `backup.sh`, and list Ironleaf among the things left out on purpose.
+7. **Landing page and README** entries.
+8. **Check swap:** it is zram, which is RAM. Confirm that it has no backing file on the SSD.
+
+## 15. What changed from the handoff
+
+- The link no longer carries a key, and works only while the owner is unlocked.
+- The audit log no longer needs a public key, so ML-KEM and X25519 are gone.
+- No backups, so no snapshot commands.
+- The title is now a private label that viewers never see.
+- Links have no ID in the path, and wrong passwords never destroy a secret.
+- Switchboard is in the first version.
+
+## 16. Settled questions
+
+Both on 2026-12-20:
+
+1. `aead-stream` may be added for sealing files in chunks.
+2. Links go offline after every restart or update until their owner unlocks.

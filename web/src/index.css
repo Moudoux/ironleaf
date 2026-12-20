@@ -1,0 +1,233 @@
+/* Autumn: warm greys, a burnt-orange accent, and the colours a leaf turns through
+   (docs/PLAN.md §13). The warning colour is yellower than usual to stay clear of the accent. */
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --radius: 0.625rem;
+  --background: oklch(0.995 0.001 65);
+  --foreground: oklch(0.17 0.006 65);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.17 0.006 65);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.17 0.006 65);
+  --primary: oklch(0.22 0.012 65);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.965 0.003 65);
+  --secondary-foreground: oklch(0.22 0.012 65);
+  --muted: oklch(0.965 0.003 65);
+  --muted-foreground: oklch(0.52 0.014 65);
+  --accent: oklch(0.955 0.005 65);
+  --accent-foreground: oklch(0.22 0.012 65);
+  --destructive: oklch(0.58 0.22 27);
+  --border: oklch(0.915 0.004 65);
+  --input: oklch(0.905 0.004 65);
+  --ring: oklch(0.6 0.13 48);
+  --sidebar: oklch(0.975 0.003 65);
+  --brand: oklch(0.55 0.14 48);
+  --brand-soft: oklch(0.55 0.14 48 / 0.1);
+  --ok: oklch(0.62 0.15 155);
+  --warn: oklch(0.72 0.14 92);
+  --info: oklch(0.6 0.15 250);
+  --leaf-green: oklch(0.56 0.12 140);
+  --leaf-gold: oklch(0.72 0.14 85);
+  --leaf-russet: oklch(0.55 0.14 48);
+  --leaf-brown: oklch(0.42 0.06 50);
+}
+
+.dark {
+  --background: oklch(0.165 0.005 65);
+  --foreground: oklch(0.96 0.003 65);
+  --card: oklch(0.195 0.006 65);
+  --card-foreground: oklch(0.96 0.003 65);
+  --popover: oklch(0.21 0.007 65);
+  --popover-foreground: oklch(0.96 0.003 65);
+  --primary: oklch(0.93 0.004 65);
+  --primary-foreground: oklch(0.2 0.008 65);
+  --secondary: oklch(0.25 0.007 65);
+  --secondary-foreground: oklch(0.96 0.003 65);
+  --muted: oklch(0.25 0.007 65);
+  --muted-foreground: oklch(0.68 0.012 65);
+  --accent: oklch(0.255 0.008 65);
+  --accent-foreground: oklch(0.96 0.003 65);
+  --destructive: oklch(0.66 0.19 22);
+  --border: oklch(1 0 0 / 0.08);
+  --input: oklch(1 0 0 / 0.12);
+  --ring: oklch(0.68 0.13 52);
+  --sidebar: oklch(0.135 0.005 65);
+  --brand: oklch(0.74 0.13 55);
+  --brand-soft: oklch(0.74 0.13 55 / 0.14);
+  --ok: oklch(0.72 0.15 155);
+  --warn: oklch(0.83 0.14 95);
+  --info: oklch(0.72 0.13 250);
+  --leaf-green: oklch(0.72 0.13 140);
+  --leaf-gold: oklch(0.82 0.14 88);
+  --leaf-russet: oklch(0.7 0.14 50);
+  --leaf-brown: oklch(0.55 0.07 50);
+}
+
+@theme inline {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Inter, Roboto, "Helvetica Neue", sans-serif;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-brand: var(--brand);
+  --color-brand-soft: var(--brand-soft);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-info: var(--info);
+  --color-leaf-green: var(--leaf-green);
+  --color-leaf-gold: var(--leaf-gold);
+  --color-leaf-russet: var(--leaf-russet);
+  --color-leaf-brown: var(--leaf-brown);
+  /* Fast start, soft landing: feels quick without snapping. */
+  --ease-fluid: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+  ::selection {
+    background: var(--brand-soft);
+  }
+
+  /* Tailwind v4 resets buttons to the default arrow; interactive things get a hand. */
+  button:not(:disabled),
+  a[href],
+  summary,
+  label:has(> [role="switch"]),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="option"],
+  [role="switch"]:not(:disabled),
+  [role="menuitem"]:not([data-disabled]),
+  [role="menuitemradio"]:not([data-disabled]) {
+    cursor: pointer;
+  }
+  :disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+}
+
+/* Theme switch: a short crossfade (View Transitions API where supported). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 220ms;
+  animation-timing-function: var(--ease-fluid);
+}
+
+/* Thin, quiet scrollbars. */
+@layer utilities {
+  .scroll-thin {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklch, var(--foreground) 18%, transparent) transparent;
+  }
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+.shimmer {
+  background: linear-gradient(90deg, var(--accent) 0%, var(--muted) 20%, var(--accent) 40%) 0 0 / 200% 100%;
+  animation: shimmer 1.8s linear infinite;
+}
+@keyframes progress-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+/* Staggered entrance for list rows after a view change (delay set inline). */
+@keyframes row-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.row-enter {
+  animation: row-in 260ms var(--ease-fluid) both;
+}
+
+/* Dialogs. Opacity only: they are centred with a transform. */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+.fade-enter {
+  animation: fade-in 180ms var(--ease-fluid) both;
+}
+/* Waits before it shows, so something that loads quickly shows nothing. */
+.late-enter {
+  animation: fade-in 400ms var(--ease-fluid) 250ms both;
+}
+
+/* A leaf swinging from its stem while something loads. */
+@keyframes leaf-sway {
+  from {
+    transform: rotate(-9deg);
+  }
+  to {
+    transform: rotate(9deg);
+  }
+}
+.leaf-sway {
+  transform-origin: 50% 94%;
+  animation: leaf-sway 1.4s ease-in-out infinite alternate;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after,
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .shimmer,
+  .leaf-sway {
+    animation: none;
+  }
+}

@@ -1,0 +1,11 @@
+/target
+/data/
+/secrets/
+/scratch/
+/web/node_modules
+/web/dist
+/.pnpm-store/
+*.db
+*.db-*
+*.key
+.env

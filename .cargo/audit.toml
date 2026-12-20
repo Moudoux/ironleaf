@@ -1,0 +1,11 @@
+# cargo audit: advisories checked and judged not to affect Ironleaf. Take an
+# entry out once `cargo audit` no longer reports it.
+
+[advisories]
+ignore = [
+    # chrono is unmaintained (no vulnerability). It is never compiled here: it
+    # is in Cargo.lock only as an optional dependency of serde_with, which
+    # webauthn-rs uses without it (`cargo tree -i chrono --target all` is
+    # empty). Checked 2026-12-20 with webauthn-rs 0.6.3 and serde_with 3.25.0.
+    "RUSTSEC-2026-0543",
+]

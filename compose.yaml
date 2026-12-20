@@ -1,0 +1,53 @@
+# Example deployment for Ironleaf.
+#
+# 1. Create the server key, once:
+#      mkdir -p secrets data && docker run --rm -v "$PWD/secrets:/out" \
+#        --user "$(id -u):$(id -g)" ghcr.io/moudoux/ironleaf:latest gen-key /out/ironleaf.key
+# 2. Set IRONLEAF_PUBLIC_URL to the exact https URL you open in the browser.
+# 3. Register a client with your OpenID Connect provider, with the callback
+#    https://<your address>/auth/callback, and put its secret in
+#    secrets/oidc_client_secret.
+# 4. docker compose up -d, behind a reverse proxy that handles TLS.
+
+services:
+  ironleaf:
+    image: ghcr.io/moudoux/ironleaf:latest
+    restart: unless-stopped
+    # Your own user, so the container can read the key file and write ./data.
+    # Rootless Docker or Podman: use "0:0", which is your user there.
+    user: "${UID:-1000}:${GID:-1000}"
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      IRONLEAF_PUBLIC_URL: https://ironleaf.example.com
+      IRONLEAF_MASTER_KEY_FILE: /run/secrets/ironleaf_key
+      IRONLEAF_OIDC_ISSUER: https://id.example.com
+      IRONLEAF_OIDC_CLIENT_ID: ironleaf
+      IRONLEAF_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+      # The reverse proxy's address or network, so that sign-ins are limited per
+      # visitor and not for everyone together.
+      # IRONLEAF_TRUSTED_PROXIES: 172.16.0.0/12
+      RUST_LOG: info
+    secrets:
+      - ironleaf_key
+      - oidc_client_secret
+    volumes:
+      - ./data:/data
+    # Unlocked keys live in this container's memory: no swap (memswap_limit
+    # equal to mem_limit; `docker info` must not warn "No swap limit support")
+    # and no core dumps. Only /data can be written.
+    mem_limit: 256m
+    memswap_limit: 256m
+    ulimits:
+      core: 0
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+
+secrets:
+  ironleaf_key:
+    file: ./secrets/ironleaf.key
+  oidc_client_secret:
+    file: ./secrets/oidc_client_secret

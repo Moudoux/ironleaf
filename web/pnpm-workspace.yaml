@@ -1,0 +1,4 @@
+# Only versions published at least 7 days ago, transitive ones too (pnpm's own
+# default is one day). Never lower it; a release that fixes an advisory is let
+# through by its exact version in minimumReleaseAgeExclude.
+minimumReleaseAge: 10080

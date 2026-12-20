@@ -1,0 +1,46 @@
+# Ironleaf
+
+A web app for sharing secrets (text and files) that destroy themselves, for a Raspberry Pi 4
+(arm64) on a LAN and tailnet. `docs/PLAN.md` is the design source of truth: read it before
+changing anything, and update it when a decision changes. Its §14 says what is built.
+
+## Layout
+
+- `crates/ironleaf-server`: the axum binary. `main.rs` (commands, startup, `AppState`),
+  `config.rs` (`IRONLEAF_*`), `http.rs` (router, headers, web app), `auth/` (OIDC, sessions, CSRF
+  header), `vault/` (data keys, unlocking), `throttle.rs` (sign-in limit, client address), `db.rs`
+  (SQLite, migrations, all queries), `crypto.rs` (sealing, key derivation), `sql_limit.rs` (time
+  limit per statement). `tests.rs` has the harness for tests through the API.
+- `web/`: Vite, React, TypeScript and Tailwind v4. Colours are tokens in `src/index.css`.
+  `src/lib/types.ts` mirrors the server's JSON by hand.
+
+## Commands
+
+- `just check`: what CI runs (fmt, clippy with `-D warnings`, tests, lint, UI build).
+- `just audit`: `cargo audit -D warnings`. It must stay clean.
+- `just dev`: server on :8080 and Vite on :5173. Open `http://localhost:5173`, not 127.0.0.1.
+  "Dev sign-in" needs no provider (`IRONLEAF_DEV=1`).
+- `just image-arm64`: the Pi's image, on the `rootless` builder.
+- New SQL goes in `migrations/NNNN_*.sql`, registered in `db::MIGRATIONS`. Append only.
+
+## Invariants
+
+The full list is in `docs/PLAN.md` §2. The ones easiest to break by accident:
+
+- **Nothing opens a secret without its owner's data key**, which is only ever in memory.
+- **No plaintext on disk**: not in the database, blobs, temporary files or logs.
+- **Link tokens, passwords and keys never reach a URL the server sees, a log or an error.**
+- **Expiry and view limits are checked in the transaction that counts the view**, never only by
+  the sweeper.
+- **Write transactions start with `BEGIN IMMEDIATE`.**
+- **Nothing extends a secret's life** past 30 days or loosens its rules.
+
+## Working rules
+
+- Add a crate or package only when it's first used, and only from PLAN.md §12's set. Ask about
+  anything else. Default features off. No OpenSSL and no ring.
+- Use releases at least 7 days old, unless one fixes a security advisory. Cargo doesn't enforce
+  this, so check after `cargo update`. pnpm does.
+- `version` in `Cargo.toml` and `web/package.json` change together. CI tags the release.
+- `pnpm@` is pinned in both `web/package.json` and the `Dockerfile`.
+- Nothing is deployed from here. Changes for the Pi go on PLAN.md's hand-off list.

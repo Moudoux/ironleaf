@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/ironleaf-server"]
+
+# `version` is the release version; web/package.json must match (CI checks).
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+
+# As in Ferrofluid: much faster image builds than thin LTO, for a slightly
+# bigger binary. Panics unwind, so one panicking task can't kill the server.
+[profile.release]
+lto = "off"
+codegen-units = 16
+strip = true

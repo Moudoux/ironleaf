@@ -1,0 +1,44 @@
+[package]
+name = "ironleaf-server"
+description = "Self-hosted sharing of secrets that destroy themselves"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# The agreed set is in docs/PLAN.md §12; crates are added when first used.
+[dependencies]
+# Passphrases for the vault. `zeroize` wipes the hashes it starts and ends with.
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1", "json", "query"] }
+# HKDF for the per-user keys. In the tree anyway, as rustls's crypto.
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+# 0.11 only wipes its copy of the key with `zeroize` on.
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "0.4.4"
+# prctl(PR_SET_DUMPABLE) and umask at startup. Already in the tree via tokio.
+libc = { version = "0.2.191", default-features = false }
+# The SQLite sqlx already bundles, for the time limit per statement (sql_limit.rs).
+libsqlite3-sys = { version = "0.40.0", default-features = false }
+# Checks ID tokens, with keys from the provider's JWKS only (no PEM).
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["http2", "json", "form", "query", "rustls-no-provider"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+sha2 = { version = "0.11.3", default-features = false }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "derive"] }
+thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
+tower-http = { version = "0.7.1", default-features = false, features = ["fs"] }
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "std", "ansi"] }
+# The passkeys that unlock a vault; RustCrypto, no OpenSSL.
+webauthn-rs = { version = "0.6.2", default-features = false }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+tempfile = { version = "3.27.0", default-features = false }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
