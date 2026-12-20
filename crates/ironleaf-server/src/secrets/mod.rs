@@ -1,6 +1,9 @@
 //! Secrets that destroy themselves: sealing, opening and destroying them
 //! (docs/PLAN.md §5 to §8). `routes` is for their owners, `links` for visitors.
 
+pub mod audit;
+#[cfg(test)]
+mod audit_tests;
 #[cfg(test)]
 mod file_tests;
 mod files;
@@ -253,12 +256,13 @@ async fn list_files(st: &AppState, cek: &[u8; 32], id: i64) -> AppResult<Vec<Fil
 /// One pass of the sweeper. It only cleans up: what has expired or run out is
 /// refused without it.
 pub async fn sweep(st: &AppState, draft_ttl: i64) -> AppResult<()> {
-    for id in rows::sweep(&st.db, draft_ttl, |id| st.grants.busy(id)).await? {
+    for id in rows::sweep(&st.db, draft_ttl, &st.audit, |id| st.grants.busy(id)).await? {
         tracing::info!(secret_id = id, "swept up a secret");
         st.link_passwords.attempts.clear(id);
         st.grants.end_secret(id);
     }
     st.grants.sweep();
+    audit::reseal_leftovers(st).await?;
     // Files are listed before rows: a new blob's row is there before its file.
     let files = st.blobs.list().await?;
     if files.is_empty() {

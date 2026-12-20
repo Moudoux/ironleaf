@@ -1,11 +1,11 @@
 // The secrets API (/api/secrets*), and how a secret's leaf ages.
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
 import { api, upload } from "./api";
 import { keys } from "./queries";
-import type { Limits, NewSecret, Person, Secret, SecretDetails } from "./types";
+import type { Limits, LogPage, NewSecret, Person, Secret, SecretDetails } from "./types";
 import { ago, count, duration } from "./utils";
 
 /** Views by others and expiry show up without a reload. */
@@ -22,6 +22,17 @@ export const useSecret = (id: number) =>
   useQuery({
     queryKey: [...keys.secrets, id],
     queryFn: () => api<SecretDetails>("GET", `/api/secrets/${id}`),
+    refetchInterval: REFRESH,
+  });
+
+/** Its newest events first, and older ones a page at a time. */
+export const useSecretLog = (id: number) =>
+  useInfiniteQuery({
+    queryKey: [...keys.secrets, id, "log"],
+    queryFn: ({ pageParam }) =>
+      api<LogPage>("GET", `/api/secrets/${id}/log${pageParam === null ? "" : `?before=${pageParam}`}`),
+    initialPageParam: null as number | null,
+    getNextPageParam: (page) => (page.more ? page.events.at(-1)?.id : undefined),
     refetchInterval: REFRESH,
   });
 

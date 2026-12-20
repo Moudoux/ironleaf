@@ -388,6 +388,10 @@ async fn finish_unlock(
     }
     st.vaults.attempts.clear(user_id);
     st.vaults.open(user_id, key, &held);
+    // Nothing in the log is worth refusing to unlock for. The sweeper tries again.
+    if let Err(e) = st.audit.reseal(&st.db, user_id, &held).await {
+        tracing::warn!(user_id, error = ?e, "resealing events failed");
+    }
     tracing::info!(user_id, kind = %row.kind, "unlocked vault");
     Ok(())
 }

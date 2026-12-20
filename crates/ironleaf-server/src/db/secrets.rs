@@ -1,13 +1,16 @@
 //! Queries for secrets, their chosen viewers and their blobs.
 //!
+//! What changes a published secret records its event in the same transaction.
 //! Functions that destroy something return the names of the blob files it
 //! owned, for the caller to delete once the keys are gone.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use sqlx::sqlite::{SqliteConnection, SqliteExecutor, SqlitePool};
 
 use super::{Sql, empty_wal, now};
+use crate::error::AppResult;
+use crate::secrets::audit::{Audit, Kind, Who};
 
 /// How long what's left of a destroyed secret (its label, dates and counts)
 /// stays in its owner's list.
@@ -237,6 +240,21 @@ pub async fn still_there(db: &SqlitePool, id: i64) -> Sql<bool> {
     .await
 }
 
+/// [`still_there`], within a transaction that goes on to rely on it. One whose
+/// last view is used only counts if `closing`.
+pub async fn is_there(tx: &mut SqliteConnection, id: i64, t: i64, closing: bool) -> Sql<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM secrets
+                        WHERE id = ? AND (state = 'live' OR (? AND state = 'closing'))
+                              AND expires_at > ?)",
+    )
+    .bind(id)
+    .bind(closing)
+    .bind(t)
+    .fetch_one(tx)
+    .await
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Published {
     Yes,
@@ -252,7 +270,8 @@ pub async fn publish(
     id: i64,
     token_hash: &[u8],
     token: &[u8],
-) -> Sql<Published> {
+    (audit, who): (&Audit, &Who),
+) -> AppResult<Published> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let draft: Option<(bool,)> = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM blobs WHERE secret_id = s.id)
@@ -281,6 +300,9 @@ pub async fn publish(
     .bind(id)
     .execute(&mut *tx)
     .await?;
+    audit
+        .record(&mut tx, owner_id, id, t, Kind::Created, Some(who))
+        .await?;
     tx.commit().await?;
     Ok(Published::Yes)
 }
@@ -354,7 +376,7 @@ pub async fn owned(db: &SqlitePool, owner_id: i64, id: i64) -> Sql<Option<Owned>
 }
 
 /// Someone who has signed in here, as everyone else who has may see them.
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, FromRow)]
 pub struct Person {
     pub id: i64,
     pub name: Option<String>,
@@ -401,7 +423,8 @@ pub async fn tighten(
     id: i64,
     expires_at: Option<i64>,
     view_limit: Option<i64>,
-) -> Sql<Tightened> {
+    (audit, who): (&Audit, &Who),
+) -> AppResult<Tightened> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let t = now();
     let row: Option<(i64, Option<i64>, i64)> = sqlx::query_as(
@@ -437,6 +460,15 @@ pub async fn tighten(
     .bind(id)
     .execute(&mut *tx)
     .await?;
+    if expires_at.is_some() || view_limit.is_some() {
+        let kind = Kind::Changed {
+            expires_at,
+            view_limit,
+        };
+        audit
+            .record(&mut tx, owner_id, id, t, kind, Some(who))
+            .await?;
+    }
     tx.commit().await?;
     Ok(Tightened::Yes)
 }
@@ -496,28 +528,37 @@ pub struct Counted {
 }
 
 /// Counts a view, if the secret still has one to give: the one place that
-/// decides it. `None` if it expired, ran out or was destroyed meanwhile, however
-/// long ago it was looked up.
-pub async fn count_view(db: &SqlitePool, id: i64) -> Sql<Option<Counted>> {
+/// decides it, and records it. `None` if it expired, ran out or was destroyed
+/// meanwhile, however long ago it was looked up.
+pub async fn count_view(
+    db: &SqlitePool,
+    id: i64,
+    audit: &Audit,
+    who: &Who,
+) -> AppResult<Option<Counted>> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     // Read after the write lock, which can take seconds to get.
     let t = now();
-    let left: Option<(Option<i64>,)> = sqlx::query_as(
+    let left: Option<(Option<i64>, i64)> = sqlx::query_as(
         "UPDATE secrets SET views = views + 1
          WHERE id = ? AND state = 'live' AND expires_at > ?
                AND (view_limit IS NULL OR views < view_limit)
-         RETURNING view_limit - views",
+         RETURNING view_limit - views, owner_id",
     )
     .bind(id)
     .bind(t)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((left,)) = left else {
+    let Some((left, owner_id)) = left else {
         return Ok(None);
     };
     let last = left == Some(0);
+    let kind = Kind::Revealed { last_view: last };
+    audit
+        .record(&mut tx, owner_id, id, t, kind, Some(who))
+        .await?;
     let gone = if last {
-        use_up(&mut tx, id).await?
+        use_up(&mut tx, id, audit).await?
     } else {
         Vec::new()
     };
@@ -529,7 +570,7 @@ pub async fn count_view(db: &SqlitePool, id: i64) -> Sql<Option<Counted>> {
 }
 
 /// After the last view. The text, which was just shown, goes at once either way.
-async fn use_up(tx: &mut SqliteConnection, id: i64) -> Sql<Vec<String>> {
+async fn use_up(tx: &mut SqliteConnection, id: i64, audit: &Audit) -> AppResult<Vec<String>> {
     let closing = sqlx::query(
         "UPDATE secrets SET state = 'closing'
          WHERE id = ? AND EXISTS (SELECT 1 FROM blobs WHERE secret_id = ? AND kind = 'file')",
@@ -539,54 +580,85 @@ async fn use_up(tx: &mut SqliteConnection, id: i64) -> Sql<Vec<String>> {
     .execute(&mut *tx)
     .await?;
     if closing.rows_affected() == 0 {
-        return destroy(tx, id, "views").await;
+        return destroy(tx, id, "views", audit).await;
     }
-    sqlx::query_scalar("DELETE FROM blobs WHERE secret_id = ? AND kind = 'text' RETURNING file")
-        .bind(id)
-        .fetch_all(tx)
-        .await
+    let files = sqlx::query_scalar(
+        "DELETE FROM blobs WHERE secret_id = ? AND kind = 'text' RETURNING file",
+    )
+    .bind(id)
+    .fetch_all(tx)
+    .await?;
+    Ok(files)
 }
 
 // --- Destroying ------------------------------------------------------------
 
 /// Clears every key a published secret has. One whose views or time were up
-/// already went by that, whatever came first to notice.
-async fn destroy(tx: &mut SqliteConnection, id: i64, reason: &str) -> Sql<Vec<String>> {
+/// already went by that, whatever came first to notice, and when its time was up
+/// rather than when that was noticed.
+async fn destroy(
+    tx: &mut SqliteConnection,
+    id: i64,
+    reason: &str,
+    audit: &Audit,
+) -> AppResult<Vec<String>> {
     let t = now();
-    sqlx::query(
+    let destroyed: Option<(i64, i64, String)> = sqlx::query_as(
         "UPDATE secrets SET state = 'destroyed', cek = NULL, token_hash = NULL, token = NULL,
-                            password = NULL, destroyed_at = ?,
+                            password = NULL, destroyed_at = min(?, expires_at),
                             reason = CASE WHEN state = 'closing' THEN 'views'
                                           WHEN expires_at <= ? THEN 'expired' ELSE ? END
-         WHERE id = ? AND state IN ('live', 'closing')",
+         WHERE id = ? AND state IN ('live', 'closing')
+         RETURNING owner_id, destroyed_at, reason",
     )
     .bind(t)
     .bind(t)
     .bind(reason)
     .bind(id)
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
-    sqlx::query_scalar("DELETE FROM blobs WHERE secret_id = ? RETURNING file")
+    if let Some((owner_id, at, reason)) = destroyed {
+        let kind = Kind::Destroyed { reason };
+        audit.record(tx, owner_id, id, at, kind, None).await?;
+    }
+    let files = sqlx::query_scalar("DELETE FROM blobs WHERE secret_id = ? RETURNING file")
         .bind(id)
         .fetch_all(tx)
-        .await
+        .await?;
+    Ok(files)
 }
 
 /// Destroys one of the owner's secrets now, or deletes a draft. `None` if there
 /// was nothing to destroy.
-pub async fn revoke(db: &SqlitePool, owner_id: i64, id: i64) -> Sql<Option<Vec<String>>> {
+pub async fn revoke(
+    db: &SqlitePool,
+    owner_id: i64,
+    id: i64,
+    audit: &Audit,
+    who: &Who,
+) -> AppResult<Option<Vec<String>>> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-    let state: Option<String> = sqlx::query_scalar(
-        "SELECT state FROM secrets WHERE id = ? AND owner_id = ? AND state != 'destroyed'",
+    let found: Option<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT state, expires_at FROM secrets WHERE id = ? AND owner_id = ? AND state != 'destroyed'",
     )
     .bind(id)
     .bind(owner_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let files = match state.as_deref() {
-        None => return Ok(None),
-        Some("draft") => delete(&mut tx, id).await?,
-        Some(_) => destroy(&mut tx, id, "revoked").await?,
+    let Some((state, expires_at)) = found else {
+        return Ok(None);
+    };
+    let files = if state == "draft" {
+        delete(&mut tx, id).await?
+    } else {
+        let t = now();
+        // Otherwise its time was up before its owner came.
+        if expires_at > Some(t) {
+            audit
+                .record(&mut tx, owner_id, id, t, Kind::Revoked, Some(who))
+                .await?;
+        }
+        destroy(&mut tx, id, "revoked", audit).await?
     };
     tx.commit().await?;
     empty_wal(db).await;
@@ -624,7 +696,12 @@ pub(super) async fn delete_all(tx: &mut SqliteConnection, owner_id: i64) -> Sql<
 /// Destroys what expired, and what had its last view unless `busy` says that its
 /// files may still be fetched. Deletes drafts older than `draft_ttl` and what was
 /// destroyed 90 days ago. Returns the IDs destroyed or deleted.
-pub async fn sweep(db: &SqlitePool, draft_ttl: i64, busy: impl Fn(i64) -> bool) -> Sql<Vec<i64>> {
+pub async fn sweep(
+    db: &SqlitePool,
+    draft_ttl: i64,
+    audit: &Audit,
+    busy: impl Fn(i64) -> bool,
+) -> AppResult<Vec<i64>> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let t = now();
     let mut over: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
@@ -645,7 +722,7 @@ pub async fn sweep(db: &SqlitePool, draft_ttl: i64, busy: impl Fn(i64) -> bool) 
         // Their files are deleted with the others that no row names.
         match state.as_str() {
             "draft" | "destroyed" => delete(&mut tx, *id).await?,
-            _ => destroy(&mut tx, *id, "expired").await?,
+            _ => destroy(&mut tx, *id, "expired", audit).await?,
         };
     }
     tx.commit().await?;

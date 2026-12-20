@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
+use super::audit::{Kind, Who};
 use super::grants::{MAX_DOWNLOAD, Running};
 use super::open_cek;
 use crate::AppState;
@@ -195,13 +196,15 @@ struct Download {
 }
 
 /// Sends the secret's file number `n`. Only for callers that checked who is
-/// asking. `running` is the visitor's; an owner has none.
+/// asking. `running` is the visitor's; an owner has none. It's in the log before
+/// anything is sent.
 pub async fn send(
     st: &AppState,
     owner_id: i64,
     secret_id: i64,
     n: i64,
     running: Option<Running>,
+    who: &Who,
 ) -> AppResult<Response> {
     let key = match &running {
         Some(_) => st.vaults.get(owner_id).ok_or(AppError::OwnerLocked)?,
@@ -223,6 +226,17 @@ pub async fn send(
         Ok(BlobOpener::new(&blob_key, aad, &header)?)
     })
     .await?;
+    let kind = match &running {
+        Some(_) => Kind::Downloaded { file: n },
+        None => Kind::OwnerOpened { file: Some(n) },
+    };
+    if !st
+        .audit
+        .note(&st.db, owner_id, secret_id, kind, who)
+        .await?
+    {
+        return Err(AppError::NotFound);
+    }
     let download = Download {
         st: st.clone(),
         owner_id,

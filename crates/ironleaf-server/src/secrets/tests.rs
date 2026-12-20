@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, StatusCode, header};
 use serde_json::{Value, json};
 
+use super::audit_tests::{Client, log as read_log};
 use super::file_tests::{slow_upload, until_stored};
 use super::*;
 use crate::auth::CSRF_HEADER;
@@ -339,6 +340,7 @@ async fn a_second_user_gets_nowhere() {
         ("PATCH", path.clone()),
         ("DELETE", path.clone()),
         ("POST", format!("{path}/open")),
+        ("GET", format!("{path}/log")),
         ("POST", format!("/api/secrets/{}/publish", b["id"])),
         ("DELETE", format!("/api/secrets/{}", b["id"])),
     ] {
@@ -827,13 +829,64 @@ async fn no_plaintext_is_ever_stored_or_logged() {
     assert_eq!(details(&h, &me, id).await["label"], "MARKER-label");
     call(&h, "POST", &format!("/api/secrets/{id}/open"), &me).await;
 
+    // A visitor, with the vault open and locked. Their name is in `users` anyway,
+    // until they change it: then only the log has the old one.
+    let vera = sign_in(&h, "vera").await;
+    let rename = async |name| {
+        crate::db::upsert_user(&h.state.db, "https://id.test", "vera", None, Some(name))
+            .await
+            .unwrap();
+        crate::db::empty_wal(&h.state.db).await;
+    };
+    rename("MARKER-vera").await;
+    assert!(has(&everything_stored(&h), b"MARKER-vera"), "it is found");
+    // Not a browser that a comment in the schema names.
+    let visitor = Client {
+        browser: "Mozilla/5.0 (X11; CrOS x86_64) Chrome/150.0 Safari/537.36 Edg/150.0",
+        ..Client::new(&h, &vera, "203.0.113.77")
+    };
+    visitor.open(&token).await;
+    visitor.reveal(&token, Some("MARKER-guess")).await;
+    visitor.reveal(&token, Some("MARKER-password")).await;
+    let uid = user_id(&h, "alice").await;
+    vault::lock(&h.state, uid).await;
+    visitor.open(&token).await;
+    rename("Vera").await;
+    let seen = [
+        b"MARKER".as_slice(),
+        token.as_bytes(),
+        b"203.0.113.77",
+        b"Edge on ChromeOS",
+        b"wrong_password",
+    ];
+    let stored = everything_stored(&h);
+    for private in seen {
+        assert!(!has(&stored, private), "on disk while locked");
+    }
+    unlock(&h, &me, "passphrase", PASSPHRASE).await;
+    let all = read_log(&h, &me, id).await;
+    let vera = |kind: &str| {
+        let mut all = all.iter().filter(|e| e["event"] == kind);
+        all.any(|e| {
+            e["who"]["person"]["name"] == "MARKER-vera"
+                && e["who"]["address"] == "203.0.113.77"
+                && e["who"]["device"] == "Edge on ChromeOS"
+        })
+    };
+    for kind in ["opened", "wrong_password", "revealed", "locked"] {
+        assert!(vera(kind), "{kind} went through");
+    }
+    while visitor.open("no such link").await != StatusCode::TOO_MANY_REQUESTS {}
+
     for when in ["live", "revoked"] {
         let stored = everything_stored(&h);
         // What is readable on disk is found, so the search works.
         assert!(has(&stored, b"alice@example.test"), "{when}");
         let log = log.0.lock().unwrap().clone();
-        assert!(has(&log, b"published a secret"), "{when}");
-        for private in [b"MARKER".as_slice(), token.as_bytes()] {
+        for said in ["published a secret", "throttled a link"] {
+            assert!(has(&log, said.as_bytes()), "{said}, {when}");
+        }
+        for private in seen {
             assert!(!has(&stored, private), "on disk while {when}");
             assert!(!has(&log, private), "in the log while {when}");
         }

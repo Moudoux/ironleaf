@@ -184,7 +184,7 @@ fn browser_name(ua: &str) -> Option<String> {
     }
 }
 
-fn device_name(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn device_name(headers: &HeaderMap) -> Option<String> {
     browser_name(headers.get(header::USER_AGENT)?.to_str().ok()?)
 }
 

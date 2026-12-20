@@ -26,6 +26,7 @@ use crate::blobs::Blobs;
 use crate::config::{Config, OidcConfig};
 use crate::crypto::MasterKey;
 use crate::secrets::LinkPasswords;
+use crate::secrets::audit::Audit;
 use crate::secrets::grants::Grants;
 use crate::throttle::RateLimiter;
 use crate::vault::Vaults;
@@ -43,8 +44,8 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub struct AppState {
     pub db: sqlx::SqlitePool,
     pub cfg: Arc<Config>,
-    /// The server key: seals stored passkeys and the outer layer of wrapped
-    /// data keys.
+    /// The server key: seals stored passkeys, the outer layer of wrapped data
+    /// keys, and events while their owner's vault is locked.
     pub key: Arc<MasterKey>,
     /// Unlocked users' data keys, in memory only.
     pub vaults: Arc<Vaults>,
@@ -53,6 +54,7 @@ pub struct AppState {
     pub sign_ins: Arc<RateLimiter>,
     pub link_requests: Arc<RateLimiter>,
     pub link_passwords: Arc<LinkPasswords>,
+    pub audit: Arc<Audit>,
     /// Views whose files may still be downloaded.
     pub grants: Arc<Grants>,
     pub blobs: Blobs,
@@ -143,10 +145,12 @@ async fn serve() -> Result {
         tracing::warn!("IRONLEAF_DEV=1: anyone who can reach this server can sign in");
     }
     let cfg = Arc::new(cfg);
+    let (key, vaults) = (Arc::new(key), Arc::new(Vaults::new(&cfg)?));
     let state = AppState {
         db: db.clone(),
-        key: Arc::new(key),
-        vaults: Arc::new(Vaults::new(&cfg)?),
+        audit: Arc::new(Audit::new(key.clone(), vaults.clone())),
+        key,
+        vaults,
         oidc,
         sign_ins: Arc::new(RateLimiter::new(
             throttle::SIGN_IN_LIMIT,
@@ -177,7 +181,7 @@ async fn serve() -> Result {
         public_url = cfg.public_url,
         "ironleaf is running"
     );
-    // The peer address is for throttling sign-ins and links.
+    // The peer address is for throttling sign-ins and links, and for the logs.
     let app = http::app(state).into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app)
         .with_graceful_shutdown(stop_signal())

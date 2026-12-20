@@ -4,7 +4,9 @@
 //! Request bodies here hold secrets and are never logged.
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use std::net::IpAddr;
+
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post, put};
@@ -13,12 +15,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+use super::audit::{Details as Event, Kind, MAX_EVENTS, Who};
 use super::files::{self, Meta};
 use super::{Draft, FileInfo, NewFile, list_files, open_cek, open_field, read_text};
 use crate::AppState;
 use crate::auth::{self, CurrentUser};
 use crate::config::MB;
 use crate::crypto::{self, UserKey, secret_aad};
+use crate::db::events;
 use crate::db::secrets::{self as rows, Owned, Person, Published, Tightened};
 use crate::error::{AppError, AppResult};
 use crate::vault;
@@ -191,12 +195,13 @@ async fn upload(
 async fn download(
     State(st): State<AppState>,
     CurrentUser(uid): CurrentUser,
+    who: Who,
     Path((id, n)): Path<(i64, i64)>,
 ) -> AppResult<Response> {
     vault::require(&st, uid).await?;
     let s = rows::owned(&st.db, uid, id).await?;
     s.and_then(|s| s.cek).ok_or(AppError::NotFound)?;
-    files::send(&st, uid, id, n, None).await
+    files::send(&st, uid, id, n, None, &who).await
 }
 
 /// `GET /api/limits`: for the web app to say what fits before anything is sent.
@@ -217,13 +222,15 @@ async fn limits(
 async fn publish(
     State(st): State<AppState>,
     CurrentUser(uid): CurrentUser,
+    who: Who,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
     let _held = st.vaults.transition(uid).await;
     let key = vault::require(&st, uid).await?;
     let token = Zeroizing::new(auth::random_token()?);
     let sealed = crypto::seal_with(key.dek(), &secret_aad(id, "token"), token.as_bytes())?;
-    match rows::publish(&st.db, uid, id, &auth::hash(&token), &sealed).await? {
+    let log = (&*st.audit, &who);
+    match rows::publish(&st.db, uid, id, &auth::hash(&token), &sealed, log).await? {
         Published::Yes => {}
         Published::Incomplete => {
             return Err(AppError::Conflict(
@@ -346,6 +353,7 @@ struct TightenBody {
 async fn tighten(
     State(st): State<AppState>,
     CurrentUser(uid): CurrentUser,
+    who: Who,
     Path(id): Path<i64>,
     Json(b): Json<TightenBody>,
 ) -> AppResult<Json<Details>> {
@@ -354,7 +362,8 @@ async fn tighten(
     }
     // Before anything changes, as the answer needs the key.
     vault::require(&st, uid).await?;
-    match rows::tighten(&st.db, uid, id, b.expires_at, b.view_limit).await? {
+    let log = (&*st.audit, &who);
+    match rows::tighten(&st.db, uid, id, b.expires_at, b.view_limit, log).await? {
         Tightened::Yes => {}
         Tightened::NotFound => return Err(AppError::NotFound),
         Tightened::BadExpiry => return bad("Choose a time sooner than it expires now."),
@@ -372,9 +381,10 @@ async fn tighten(
 async fn revoke(
     State(st): State<AppState>,
     CurrentUser(uid): CurrentUser,
+    who: Who,
     Path(id): Path<i64>,
 ) -> AppResult<StatusCode> {
-    let files = rows::revoke(&st.db, uid, id)
+    let files = rows::revoke(&st.db, uid, id, &st.audit, &who)
         .await?
         .ok_or(AppError::NotFound)?;
     st.blobs.remove(files).await;
@@ -389,6 +399,7 @@ async fn revoke(
 async fn open(
     State(st): State<AppState>,
     CurrentUser(uid): CurrentUser,
+    who: Who,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
     let key = vault::require(&st, uid).await?;
@@ -399,7 +410,98 @@ async fn open(
     let text = read_text(&st, &*open_cek(&key, id, &cek)?, id).await?;
     // It may have been locked while this was reading.
     vault::require(&st, uid).await?;
+    let kind = Kind::OwnerOpened { file: None };
+    if !st.audit.note(&st.db, uid, id, kind, &who).await? {
+        return Err(AppError::NotFound);
+    }
     Ok(Json(json!({ "text": text.as_ref().map(|t| t.as_str()) })))
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    /// Only events before this one.
+    before: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct Log {
+    /// Newest first.
+    events: Vec<LogEntry>,
+    /// There are older ones.
+    more: bool,
+    /// The most a log holds before the oldest noise is dropped.
+    most: i64,
+}
+
+#[derive(Serialize)]
+struct LogEntry {
+    id: i64,
+    at: i64,
+    #[serde(flatten)]
+    kind: Kind,
+    count: u32,
+    last: i64,
+    /// None for what nobody did.
+    who: Option<LogWho>,
+}
+
+#[derive(Serialize)]
+struct LogWho {
+    /// The owner themselves.
+    you: bool,
+    person: Option<Person>,
+    /// An IP address, or "Tailnet" for the one its devices share.
+    address: Option<String>,
+    device: Option<String>,
+}
+
+const LOG_PAGE: usize = 50;
+
+/// `GET /api/secrets/{id}/log`: what happened to it, also after it was destroyed.
+async fn log(
+    State(st): State<AppState>,
+    CurrentUser(uid): CurrentUser,
+    Path(id): Path<i64>,
+    Query(q): Query<LogQuery>,
+) -> AppResult<Json<Log>> {
+    let key = vault::require(&st, uid).await?;
+    rows::owned(&st.db, uid, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    // One more than is shown, to know whether there are more.
+    let mut found = events::page(&st.db, id, q.before, LOG_PAGE as i64 + 1).await?;
+    let more = found.len() > LOG_PAGE;
+    found.truncate(LOG_PAGE);
+    let address = |ip: IpAddr| match st.cfg.tailnet_address {
+        Some(tailnet) if tailnet == ip => "Tailnet".to_owned(),
+        _ => ip.to_string(),
+    };
+    let entry = |e: events::EventRow| {
+        let Event {
+            kind,
+            who,
+            count,
+            last,
+        } = st.audit.read(&key, &e);
+        LogEntry {
+            id: e.id,
+            at: e.at,
+            kind,
+            count,
+            last,
+            who: who.map(|w| LogWho {
+                you: w.user_id() == Some(uid),
+                address: w.address.map(address),
+                person: w.person,
+                device: w.device,
+            }),
+        }
+    };
+    Ok(Json(Log {
+        events: found.into_iter().map(entry).collect(),
+        more,
+        most: MAX_EVENTS,
+    }))
 }
 
 /// `GET /api/people`: everyone else who has signed in here, with their email, so
@@ -421,6 +523,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/secrets/{id}/publish", post(publish))
         .route("/api/secrets/{id}/open", post(open))
+        .route("/api/secrets/{id}/log", get(log))
         .route("/api/secrets/{id}/files/{n}", put(upload).get(download))
         .route("/api/limits", get(limits))
         .route("/api/people", get(people))

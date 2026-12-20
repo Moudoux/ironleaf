@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -169,6 +169,12 @@ pub fn client_ip(
     Some(client)
 }
 
+/// [`client_ip`] of a request.
+pub fn address(st: &AppState, extensions: &Extensions, headers: &HeaderMap) -> Option<IpAddr> {
+    let peer = extensions.get::<ConnectInfo<SocketAddr>>();
+    client_ip(peer.map(|c| c.0.ip()), headers, &st.cfg.trusted_proxies)
+}
+
 fn too_many(wait: Duration) -> Response {
     let secs = wait.as_secs_f64().ceil().max(1.0) as u64;
     let error = "Too many requests. Wait a moment and try again.";
@@ -182,27 +188,37 @@ fn too_many(wait: Duration) -> Response {
 
 /// Middleware for the routes that take part in signing in.
 pub async fn sign_in(State(st): State<AppState>, req: Request, next: Next) -> Response {
-    limited(&st, &st.sign_ins, req, next).await
+    let ip = address(&st, req.extensions(), req.headers());
+    limited(&st.sign_ins, ip, req, next)
+        .await
+        .unwrap_or_else(|wait| {
+            tracing::warn!(?ip, "throttled a sign-in");
+            too_many(wait)
+        })
 }
 
 /// Middleware for the routes that take a link.
 pub async fn links(State(st): State<AppState>, req: Request, next: Next) -> Response {
-    limited(&st, &st.link_requests, req, next).await
+    let ip = address(&st, req.extensions(), req.headers());
+    limited(&st.link_requests, ip, req, next)
+        .await
+        .unwrap_or_else(|wait| {
+            // Not whose: only a secret's owner learns who tried its link.
+            tracing::warn!("throttled a link");
+            too_many(wait)
+        })
 }
 
-async fn limited(st: &AppState, limiter: &RateLimiter, req: Request, next: Next) -> Response {
-    let peer = req
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0.ip());
+async fn limited(
+    limiter: &RateLimiter,
+    ip: Option<IpAddr>,
+    req: Request,
+    next: Next,
+) -> Result<Response, Duration> {
     // Without a TCP peer (in-process tests) everyone shares one bucket.
-    let ip = client_ip(peer, req.headers(), &st.cfg.trusted_proxies)
-        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-    if let Err(wait) = limiter.hit(ip, Instant::now()) {
-        tracing::warn!(%ip, path = req.uri().path(), "throttled");
-        return too_many(wait);
-    }
-    next.run(req).await
+    let ip = ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    limiter.hit(ip, Instant::now())?;
+    Ok(next.run(req).await)
 }
 
 /// Wrong guesses allowed before they are spaced out.

@@ -76,7 +76,7 @@ function Secrets() {
             <h2 id="gone" className="text-[15px] font-semibold tracking-tight">
               Destroyed
             </h2>
-            <p className="text-muted-foreground text-[13px]">What's left is the label and dates, for 90 days.</p>
+            <p className="text-muted-foreground text-[13px]">What's left is the label, dates and log, for 90 days.</p>
           </div>
           <List secrets={gone} now={now} />
         </section>

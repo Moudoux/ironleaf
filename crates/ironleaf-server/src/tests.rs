@@ -14,6 +14,7 @@ use crate::auth::oidc::tests::{Fake, TestKey, claims, live, serve};
 use crate::blobs::Blobs;
 use crate::config::{Config, MB};
 use crate::crypto::MasterKey;
+use crate::secrets::audit::Audit;
 use crate::throttle::{Limit, RateLimiter};
 use crate::vault::Vaults;
 use crate::{AppState, db, http};
@@ -43,16 +44,20 @@ pub async fn harness_with(change: impl FnOnce(&mut AppState)) -> Harness {
         master_key_file: dir.path().join("unused"),
         oidc: None,
         trusted_proxies: Default::default(),
+        tailnet_address: None,
         max_secret: 100 * MB,
         max_user: 1024 * MB,
         min_free: 0,
         dev: false,
     };
     let key = MasterKey::for_tests(3);
+    let db = db::open(&cfg.db_path(), &key).await.unwrap();
+    let (key, vaults) = (Arc::new(key), Arc::new(Vaults::new(&cfg).unwrap()));
     let mut state = AppState {
-        db: db::open(&cfg.db_path(), &key).await.unwrap(),
-        key: Arc::new(key),
-        vaults: Arc::new(Vaults::new(&cfg).unwrap()),
+        db,
+        audit: Arc::new(Audit::new(key.clone(), vaults.clone())),
+        key,
+        vaults,
         oidc: None,
         sign_ins: Arc::new(RateLimiter::new(crate::throttle::SIGN_IN_LIMIT, 100)),
         link_requests: Arc::new(RateLimiter::new(crate::throttle::LINK_LIMIT, 100)),
@@ -187,6 +192,7 @@ async fn the_api_needs_a_session() {
             ("GET", "/api/sessions"),
             ("GET", "/api/secrets"),
             ("POST", "/api/secrets/1/open"),
+            ("GET", "/api/secrets/1/log"),
             ("PUT", "/api/secrets/1/files/0"),
             ("GET", "/api/secrets/1/files/0"),
             ("GET", "/api/limits"),

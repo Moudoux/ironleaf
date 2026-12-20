@@ -10,8 +10,8 @@ changing anything, and update it when a decision changes. Its §14 says what is 
   `config.rs` (`IRONLEAF_*`), `http.rs` (router, headers, web app), `auth/` (OIDC, sessions, CSRF
   header), `vault/` (data keys, unlocking), `secrets/` (`routes.rs` for owners, `links.rs` for
   visitors, `files.rs` for streaming files in and out, `grants.rs` for who may download, sealing and the
-  sweeper), `blobs.rs` (sealed contents on disk), `throttle.rs` (request and
-  guess limits, client address), `db.rs` and `db/secrets.rs` (SQLite, migrations, all queries),
+  sweeper, `audit.rs` for each secret's log), `blobs.rs` (sealed contents on disk), `throttle.rs` (request and
+  guess limits, client address), `db.rs`, `db/secrets.rs` and `db/events.rs` (SQLite, migrations, all queries),
   `crypto.rs` (sealing, key derivation), `sql_limit.rs` (time
   limit per statement). `tests.rs` has the harness for tests through the API.
 - `scripts/e2e/`: tests in a real Chrome. `cdp.mjs` drives it with real mouse events; `run.sh` gives any
@@ -40,6 +40,8 @@ The full list is in `docs/PLAN.md` §2. The ones easiest to break by accident:
 - **Expiry and view limits are checked in the transaction that counts the view**, never only by
   the sweeper.
 - **A view is counted under the owner's transition lock**, so locking can't race a reveal.
+- **A change and its event are one transaction**, through `Audit::record`, which picks the key inside it.
+- **Nothing sealed with the server key stays on disk after an unlock.**
 - **A last view with files goes to `closing`**, and the sweeper waits for its grant.
 - **Uploads and downloads never hold the transition lock**: they ask for the key again at every chunk.
 - **Write transactions start with `BEGIN IMMEDIATE`.**

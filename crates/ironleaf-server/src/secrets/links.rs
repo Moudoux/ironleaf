@@ -11,9 +11,10 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use super::audit::{Kind, Who};
 use super::grants::{GRANT, NewGrant};
 use super::{FileInfo, files, list_files, open_cek, open_field_bytes, read_text};
-use crate::auth::{self, Visitor};
+use crate::auth;
 use crate::db::secrets::{self as rows, Linked};
 use crate::error::{AppError, AppResult};
 use crate::{AppState, throttle};
@@ -80,15 +81,21 @@ struct Facts {
 }
 
 /// `POST /api/link/open`: what revealing it takes. Counts nothing, so previews
-/// and reloads are harmless.
+/// and reloads are harmless, but the owner can see that the link was opened.
 async fn open(
     State(st): State<AppState>,
-    Visitor(visitor): Visitor,
+    who: Who,
     Json(body): Json<OpenBody>,
 ) -> AppResult<Json<Opened>> {
     let token = Zeroizing::new(body.token);
     let s = find(&st, &token).await?;
-    let status = status(&st, &s, visitor).await?;
+    let status = status(&st, &s, who.user_id()).await?;
+    let kind = match status {
+        Status::Ready | Status::SignIn => Kind::Opened,
+        Status::Refused => Kind::Refused,
+        Status::Locked => Kind::Locked,
+    };
+    st.audit.note(&st.db, s.owner_id, s.id, kind, &who).await?;
     let files = rows::files(&st.db, s.id).await?.len();
     let facts = matches!(status, Status::Ready | Status::Locked).then(|| Facts {
         expires_at: s.expires_at,
@@ -96,7 +103,7 @@ async fn open(
         last_view: s.view_limit.is_some_and(|n| n - s.views <= 1),
         files,
         size: s.size,
-        own: visitor == Some(s.owner_id),
+        own: who.user_id() == Some(s.owner_id),
     });
     Ok(Json(Opened { status, facts }))
 }
@@ -145,13 +152,32 @@ fn grant_cookie(st: &AppState, g: &NewGrant) -> HeaderValue {
 /// `POST /api/link/reveal`: one view, and a grant to download its files.
 async fn reveal(
     State(st): State<AppState>,
-    Visitor(visitor): Visitor,
+    who: Who,
     Json(body): Json<RevealBody>,
 ) -> AppResult<Response> {
     let token = Zeroizing::new(body.token);
     let password = body.password.map(Zeroizing::new);
     let s = find(&st, &token).await?;
-    match status(&st, &s, visitor).await? {
+    let shown = show(&st, &s, &token, password, &who).await;
+    let kind = match &shown {
+        Err(AppError::Unauthorized) => Kind::Opened,
+        Err(AppError::Forbidden) => Kind::Refused,
+        // Whenever it was locked: before this, or on the way.
+        Err(AppError::OwnerLocked) => Kind::Locked,
+        _ => return shown,
+    };
+    st.audit.note(&st.db, s.owner_id, s.id, kind, &who).await?;
+    shown
+}
+
+async fn show(
+    st: &AppState,
+    s: &Linked,
+    token: &str,
+    password: Option<Zeroizing<String>>,
+    who: &Who,
+) -> AppResult<Response> {
+    match status(st, s, who.user_id()).await? {
         Status::Ready => {}
         Status::SignIn => return Err(AppError::Unauthorized),
         Status::Refused => return Err(AppError::Forbidden),
@@ -166,17 +192,20 @@ async fn reveal(
             .ok_or_else(|| AppError::BadRequest("Type the password.".into()))?;
         if !st.link_passwords.check(s.id, guess, &verifier).await? {
             tracing::info!(secret_id = s.id, "wrong password for a link");
+            st.audit
+                .note(&st.db, s.owner_id, s.id, Kind::WrongPassword, who)
+                .await?;
             return Err(AppError::BadRequest("That password isn't right.".into()));
         }
     }
 
     let read = async {
         let cek = open_cek(&key, s.id, &s.cek)?;
-        let text = read_text(&st, &cek, s.id).await?;
+        let text = read_text(st, &cek, s.id).await?;
         for f in rows::files(&st.db, s.id).await? {
-            files::check_whole(&st, &f).await?;
+            files::check_whole(st, &f).await?;
         }
-        let files = list_files(&st, &cek, s.id).await?;
+        let files = list_files(st, &cek, s.id).await?;
         // It had something when it was published.
         if text.is_none() && files.is_empty() {
             return Err(AppError::NotFound);
@@ -186,16 +215,16 @@ async fn reveal(
     let (text, files) = match read.await {
         Ok(read) => read,
         // Someone else took the last view, and its blobs, since it was looked up.
-        Err(_) if rows::by_token(&st.db, &auth::hash(&token)).await?.is_none() => {
+        Err(_) if rows::by_token(&st.db, &auth::hash(token)).await?.is_none() => {
             return Err(AppError::NotFound);
         }
         Err(e) => return Err(e),
     };
     drop(key);
-    let (last_view, grant) = count(&st, &s, !files.is_empty()).await?;
+    let (last_view, grant) = count(st, s, !files.is_empty(), who).await?;
     let mut headers = HeaderMap::new();
     if let Some(g) = &grant {
-        headers.insert(header::SET_COOKIE, grant_cookie(&st, g));
+        headers.insert(header::SET_COOKIE, grant_cookie(st, g));
     }
     let body = Revealed {
         text: text.map(|t| t.to_string()),
@@ -214,8 +243,13 @@ async fn reveal(
 /// Under the owner's transition lock: a lock or reset of their vault either came
 /// first, and then this refuses without using a view, or waits until the view
 /// is counted. It runs to its end even if the visitor goes away.
-async fn count(st: &AppState, s: &Linked, has_files: bool) -> AppResult<(bool, Option<NewGrant>)> {
-    let (st, id, owner_id) = (st.clone(), s.id, s.owner_id);
+async fn count(
+    st: &AppState,
+    s: &Linked,
+    has_files: bool,
+    who: &Who,
+) -> AppResult<(bool, Option<NewGrant>)> {
+    let (st, id, owner_id, who) = (st.clone(), s.id, s.owner_id, who.clone());
     let task = tokio::spawn(async move {
         let _held = st.vaults.transition(owner_id).await;
         if st.vaults.get(owner_id).is_none() {
@@ -224,7 +258,7 @@ async fn count(st: &AppState, s: &Linked, has_files: bool) -> AppResult<(bool, O
         // Before the view is counted, or the sweeper could come in between and
         // find a secret on its last view that nobody is downloading.
         let grant = has_files.then(|| st.grants.add(id, owner_id)).transpose()?;
-        let counted = match rows::count_view(&st.db, id).await {
+        let counted = match rows::count_view(&st.db, id, &st.audit, &who).await {
             Ok(Some(counted)) => counted,
             not => {
                 if let Some(g) = &grant {
@@ -249,13 +283,14 @@ async fn count(st: &AppState, s: &Linked, has_files: bool) -> AppResult<(bool, O
 /// made that view. A plain link in the page, so the browser saves it as it comes.
 async fn download(
     State(st): State<AppState>,
+    who: Who,
     Path((view, n)): Path<(String, i64)>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
     let token = auth::cookie_value(&headers, &grant_cookie_name(&st)).ok_or(AppError::NotFound)?;
     let running = st.grants.begin(&view, token)?;
     let (owner_id, id) = (running.owner_id, running.secret_id);
-    files::send(&st, owner_id, id, n, Some(running)).await
+    files::send(&st, owner_id, id, n, Some(running), &who).await
 }
 
 pub fn routes(st: &AppState) -> Router<AppState> {

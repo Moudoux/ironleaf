@@ -37,6 +37,10 @@ export function duration(seconds: number): string {
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 export const when = (unix: number) => dateTime.format(unix * 1000);
 
+const timeOnly = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+/** Only the time of day. */
+export const atTime = (unix: number) => timeOnly.format(unix * 1000);
+
 /** "5 minutes ago", from Unix seconds. */
 export function ago(unix: number, now = Date.now()): string {
   const s = Math.round(unix - now / 1000);

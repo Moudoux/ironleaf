@@ -1,6 +1,8 @@
 //! SQLite: connection setup, migrations, the server key check, and the queries
-//! for users, sessions and vaults. Those for secrets are in [`secrets`].
+//! for users, sessions and vaults. Those for secrets are in [`secrets`], and for
+//! their log in [`events`].
 
+pub mod events;
 pub mod secrets;
 
 use std::path::Path;
@@ -20,6 +22,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_sign_in_and_vault.sql")),
     (3, include_str!("../migrations/0003_secrets.sql")),
+    (4, include_str!("../migrations/0004_events.sql")),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -310,7 +313,7 @@ pub async fn cleanup(db: &SqlitePool, pending_ttl: i64) -> Sql<()> {
 /// Empties the write-ahead log, which otherwise keeps old copies of deleted
 /// rows: `secure_delete` only overwrites the database file. Best effort: a
 /// reader can hold part of the log back until a later call.
-async fn empty_wal(db: &SqlitePool) {
+pub async fn empty_wal(db: &SqlitePool) {
     if let Err(e) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
         .execute(db)
         .await

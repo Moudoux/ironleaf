@@ -119,6 +119,43 @@ export interface SecretDetails extends Secret {
   viewers: Person[];
 }
 
+/** What happened to a secret. Files are numbers, as their names are erased with them. */
+type LogKind =
+  | { event: "created" | "opened" | "locked" | "refused" | "wrong_password" | "revoked" | "unreadable" }
+  | { event: "revealed"; last_view: boolean }
+  | { event: "downloaded"; file: number }
+  | { event: "changed"; expires_at: number | null; view_limit: number | null }
+  /** The owner's own look: null for the text. */
+  | { event: "owner_opened"; file: number | null }
+  | { event: "destroyed"; reason: NonNullable<Secret["reason"]> };
+
+export type LogEvent = LogKind & {
+  id: number;
+  at: number;
+  /** More than 1 for repeats by one visitor, of which `at` was the first and `last` the last. */
+  count: number;
+  last: number;
+  /** Null for what nobody did. */
+  who: {
+    you: boolean;
+    /** Null if they weren't signed in. */
+    person: Person | null;
+    /** An IP address, or "Tailnet". */
+    address: string | null;
+    device: string | null;
+  } | null;
+};
+
+/** `GET /api/secrets/{id}/log?before={event}` */
+export interface LogPage {
+  /** Newest first. */
+  events: LogEvent[];
+  /** There are older ones. */
+  more: boolean;
+  /** How many a log holds before some are dropped. */
+  most: number;
+}
+
 /** `POST /api/secrets` */
 export interface NewSecret {
   text: string;

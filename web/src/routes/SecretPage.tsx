@@ -1,4 +1,4 @@
-// One secret, for its owner. Its log goes under the details (docs/PLAN.md §14, milestone 5).
+// One secret, for its owner.
 
 import { ArrowLeft, Eye, EyeOff, Flame, Hourglass, ListMinus } from "lucide-react";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
@@ -6,6 +6,7 @@ import { Link } from "wouter";
 
 import { ErrorNote, Loading } from "@/components/Frame";
 import { Leaf } from "@/components/Leaf";
+import { SecretLog } from "@/components/SecretLog";
 import { CopyButton, DownloadLink, FileList, LifetimePicker, SecretText } from "@/components/SecretParts";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogActions } from "@/components/ui/dialog";
@@ -37,7 +38,7 @@ export function SecretPage({ id }: { id: number }) {
       <div className="space-y-4">
         <Back />
         <h1 className="text-xl font-semibold tracking-tight">There's no such secret</h1>
-        <p className="text-muted-foreground text-sm">What's left of a destroyed one is kept for 90 days.</p>
+        <p className="text-muted-foreground text-sm">What's left of a destroyed one, with its log, is kept for 90 days.</p>
       </div>
     );
   if (!secret.data)
@@ -154,6 +155,8 @@ function Details({ s }: { s: SecretDetails }) {
           </div>
         </section>
       )}
+
+      <SecretLog id={s.id} files={s.contents} />
 
       <Dialog
         open={live && dialog === "life"}

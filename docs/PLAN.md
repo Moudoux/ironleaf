@@ -1,6 +1,6 @@
 # Ironleaf: plan
 
-Status: **agreed 2026-12-20**, milestones 1 to 4 built. This file is the source of truth for the design;
+Status: **agreed 2026-12-20**, milestones 1 to 5 built. This file is the source of truth for the design;
 update it when a decision changes.
 
 Ironleaf is a small web app for sharing secrets (text and files) that destroy themselves. It runs
@@ -105,7 +105,9 @@ choice.
 
 Readable on disk without any key: who owns a secret, the times it was created, published, expires
 and was destroyed, view counts and limits, who may view it, whether it has a password, the number
-and sizes of its files, and when audit events happened. The README carries this list.
+and sizes of its files, and when audit events happened, which of them may be dropped (section 9) and
+which were recorded while the vault was locked. Events are padded, so their length doesn't tell what they
+are. The README carries this list.
 
 ## 6. Links and viewing
 
@@ -208,6 +210,8 @@ A secret is destroyed by time, its last view, its owner, or a vault reset.
   that no live secret owns.
 - The sweeper runs every minute. It also empties the WAL, deletes blobs that no row names, and removes
   what is left of a secret 90 days after it was destroyed.
+- **What expired was destroyed when its time was up**, however late the sweeper is: that is the time its
+  owner sees, in the log as well.
 - If a blob can't be deleted, the key is cleared anyway and the sweeper tries again.
 
 ## 9. Audit log
@@ -223,11 +227,24 @@ Each event has the time, the visitor's name if signed in, their address and thei
 - **Events while locked** (expiry, or someone trying the link) are sealed with the server key and
   resealed with the DEK at the next unlock. Until then, someone with the disk and the server key
   could read them.
-- Events are only recorded for a valid link. Repeated refusals and wrong passwords from one
-  visitor within 10 minutes are merged, with a count, and capped at 500 per secret. Reveals and
-  destruction are always recorded.
-- All tailnet devices reach the Pi from one address. The log shows "Tailnet" for it, and
-  never suggests that two anonymous visitors are the same person or different people.
+- **Which key seals an event is decided inside the write transaction that stores it**, and an unlock puts
+  the key in memory before the transactions that reseal. So no event slips past an unlock, and revoking
+  and sweeping need neither the owner's key nor their lock. Afterwards the WAL is emptied. The sweeper
+  reseals what an unlock didn't get to, and an event that no key opens never stops an unlock.
+- **What changes a secret and its event are one transaction:** creating, revealing, changing, revoking
+  and destroying happen with their event or not at all. A download and the owner's own look are recorded
+  before anything is sent.
+- Events are only recorded for a valid link, and none after the secret's end.
+- **Noise is merged:** openings, refusals, wrong passwords and tries while locked from one visitor are one
+  event for 10 minutes from the first, with a count. A visitor is their account, address and browser.
+- **At 500 events a log drops its oldest noise**, except the newest event. Nothing else is ever dropped, so
+  reveals, downloads and the owner's own actions can pass 500.
+- "File downloaded" means that a download started, and holds the file's number. Its name is erased with
+  the secret; the page shows it until then.
+- A link opened by someone who has yet to sign in counts as opened.
+- All tailnet devices reach the Pi from one address, set as `IRONLEAF_TAILNET_ADDRESS`. The log shows
+  "Tailnet" for it, and never suggests that two anonymous visitors are the same person or different people.
+- The server's own log never says who visited a link, not even when it slows them down.
 - The log, with the label, is kept for 90 days after the secret is destroyed.
 
 ## 10. Switchboard
@@ -246,6 +263,8 @@ see how the last notification went. The client is ported from Ferrofluid's `noti
 | A secret expired | Off |
 | Your vault was opened with the recovery code | On |
 
+- They are about the events of section 9, which all pass through `Audit::record`, also while the vault is
+  locked. Send only after the transaction is committed. Merged repeats go through `Audit::note`.
 - Notifications never hold contents, file names, links or passwords. Including the label is a
   setting, off by default, and it can't be included while the vault is locked.
 - **The token is sealed with the server key, not the DEK as in Ferrofluid.** Otherwise the most
@@ -284,7 +303,7 @@ Budget: under 30 MB idle, 150 MB peak, `mem_limit` 256 MB.
 | `secrets` | Owner, state, token hash, sealed fields, access mode, view count and limit, times, size, reason for destruction |
 | `secret_viewers` | The chosen people for a secret |
 | `blobs` | One per text or file: random file name in `data/blobs/`, size, whether it is all there, sealed name and type |
-| `events` | Secret, time, which key sealed it, sealed details |
+| `events` | Secret, time, whether it may be dropped, which key sealed it, sealed details |
 | `notify_settings` | Sealed Switchboard token and switches |
 | `meta` | Schema version, server key check |
 
@@ -295,7 +314,7 @@ Budget: under 30 MB idle, 150 MB peak, `mem_limit` 256 MB.
 
 Configuration, all `IRONLEAF_*`: `PUBLIC_URL`, `LISTEN`, `DATA_DIR`, `WEB_DIR`, `MASTER_KEY_FILE`,
 `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET_FILE`, `OIDC_CA_FILE`, `TRUSTED_PROXIES`,
-`SWITCHBOARD_URL`, `MAX_SECRET_MB`, `MAX_USER_MB`, `MIN_FREE_GB`, `DEV`.
+`TAILNET_ADDRESS`, `SWITCHBOARD_URL`, `MAX_SECRET_MB`, `MAX_USER_MB`, `MIN_FREE_GB`, `DEV`.
 
 **Dependencies:** only crates Ferrofluid already uses (without its mail crates) and kickstart's
 frontend set, plus `aead-stream`. Each is added when first used, so `Cargo.toml` is shorter until
@@ -325,7 +344,8 @@ unlock, settings. The viewer page must work well on a phone, where most links wi
    the list, details and viewer screens.
 4. **Files: built 2026-12-20.** Streaming upload and download, grants, quotas and the free space limit,
    on the screens for creating, details and viewing. Version 0.2.0.
-5. **Audit log**, including events while locked.
+5. **Audit log: built 2026-12-20**, including events while locked, under the details on a secret's page.
+   Version 0.3.0.
 6. **Switchboard.**
 7. **Polish:** leaf animations, phone layout, README, arm64 image, hand-off.
 
@@ -339,6 +359,8 @@ Tests that matter most, each shown to fail without the protection it tests:
 - Every kind of dead link gives an identical answer.
 - A known marker in the text, file, file name, label and password appears nowhere in `data/`, in
   memory-backed or temporary files, or in the logs.
+- Simultaneous reveals give exactly as many events as views counted, and neither happens without the other.
+- After an unlock, nothing that the server key opens is left of the events, the WAL included.
 - Files with chunks swapped, dropped or cut short are refused.
 - Uploads at once can't pass the quota, and one that ends early leaves neither a row nor a file.
 - A grant opens only its own view's files, for 15 minutes, and a last view's files go when it ends.
@@ -355,7 +377,8 @@ Nothing is deployed from this project. The changes to make there:
 3. **Pocket ID client** with the callback `https://ironleaf.devops.lan/auth/callback` and PKCE.
    Its allowed groups decide who can use Ironleaf.
 4. **Stack** `stacks/ironleaf`, modelled on Ferrofluid's: own `ironleaf` network, hardening block,
-   `IRONLEAF_SWITCHBOARD_URL: https://notifications.devops.lan`.
+   `IRONLEAF_SWITCHBOARD_URL: https://notifications.devops.lan`, and `IRONLEAF_TAILNET_ADDRESS` as the
+   address that nginx sees the tailnet's devices come from.
 5. **nginx site** with `client_max_body_size 101m`, `proxy_request_buffering off` and
    `proxy_buffering off`, so nginx never writes plaintext to disk. Plus its `include`, the network
    in the proxy's `compose.yml`, and `X-Forwarded-For` set as for Ferrofluid.
@@ -382,3 +405,7 @@ All on 2026-12-20:
 4. The list for choosing people shows names and emails.
 5. Sizes in the configuration count in units of 1024.
 6. A secret may hold files and no text.
+7. The tailnet's address is a setting, `IRONLEAF_TAILNET_ADDRESS`.
+8. A download is recorded when it starts, with its file's number and not its name.
+9. Openings are merged like refusals and wrong passwords.
+10. A full log drops its oldest noise, never reveals, downloads or what the owner did.

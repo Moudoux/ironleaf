@@ -48,6 +48,9 @@ pub struct Config {
     pub oidc: Option<OidcConfig>,
     /// Reverse proxies whose `X-Forwarded-For` is believed.
     pub trusted_proxies: TrustedProxies,
+    /// Where every device on the tailnet seems to come from, which the audit log
+    /// shows as "Tailnet".
+    pub tailnet_address: Option<IpAddr>,
     /// The most one secret may hold, in bytes.
     pub max_secret: u64,
     /// The most one user may store, drafts included, in bytes.
@@ -74,6 +77,7 @@ const ISSUER: &str = "IRONLEAF_OIDC_ISSUER";
 const CLIENT_ID: &str = "IRONLEAF_OIDC_CLIENT_ID";
 const CLIENT_SECRET_FILE: &str = "IRONLEAF_OIDC_CLIENT_SECRET_FILE";
 const TRUSTED_PROXIES: &str = "IRONLEAF_TRUSTED_PROXIES";
+const TAILNET_ADDRESS: &str = "IRONLEAF_TAILNET_ADDRESS";
 const MAX_SECRET: &str = "IRONLEAF_MAX_SECRET_MB";
 const MAX_USER: &str = "IRONLEAF_MAX_USER_MB";
 const MIN_FREE: &str = "IRONLEAF_MIN_FREE_GB";
@@ -134,6 +138,12 @@ impl Config {
             oidc,
             trusted_proxies: TrustedProxies::parse(&var(TRUSTED_PROXIES).unwrap_or_default())
                 .map_err(|e| ConfigError::Invalid(TRUSTED_PROXIES, e))?,
+            tailnet_address: var(TAILNET_ADDRESS)
+                .map(|v| v.trim().parse().map(canonical))
+                .transpose()
+                .map_err(|_| {
+                    ConfigError::Invalid(TAILNET_ADDRESS, "expected one IP address".into())
+                })?,
             dev,
             web_dir: var("IRONLEAF_WEB_DIR")
                 .unwrap_or_else(|| "/app/web".into())
@@ -451,6 +461,21 @@ mod tests {
         assert!(!format!("{c:?}").contains("hush"));
         let secret = c.oidc.unwrap().client_secret.unwrap();
         assert_eq!(secret.expose(), "hush");
+    }
+
+    #[test]
+    fn the_tailnet_is_one_address() {
+        let tailnet = |v| config(&[URL, (TAILNET_ADDRESS, v)]).map(|c| c.tailnet_address);
+        assert_eq!(tailnet(""), Ok(None));
+        let v4: IpAddr = "172.20.0.1".parse().unwrap();
+        // Visitors are told apart by their plain IPv4 address, so it is one here.
+        for same in [" 172.20.0.1 ", "::ffff:172.20.0.1"] {
+            assert_eq!(tailnet(same), Ok(Some(v4)));
+        }
+        for bad in ["100.64.0.0/10", "tailnet", "172.20.0.1, 172.20.0.2"] {
+            let e = tailnet(bad).unwrap_err();
+            assert!(matches!(e, ConfigError::Invalid(TAILNET_ADDRESS, _)), "{e}");
+        }
     }
 
     #[test]

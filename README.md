@@ -3,8 +3,8 @@
 Share secrets that destroy themselves. Self-hosted, for a home server.
 
 **Under construction.** You can share text and files: by link, with people who have an account or with chosen ones,
-for 5 minutes to 30 days, with a password and a view limit if you like. A log of who viewed what, and
-notifications, come next. The design and the order it is built in are in [docs/PLAN.md](docs/PLAN.md).
+for 5 minutes to 30 days, with a password and a view limit if you like. Each secret has a log of who opened and
+viewed it, which only its owner can read. Notifications come next. The design and the order it is built in are in [docs/PLAN.md](docs/PLAN.md).
 
 ## What it protects, and what it doesn't
 
@@ -22,8 +22,12 @@ unlocked**: after every restart or update, each owner has to unlock again.
 
 Readable on the disk without any key: who owns a secret, when it was created, published, expires and was destroyed,
 how often it was viewed and may be, who may view it, whether it has a password, and the
-number and sizes of its files. Also the names and
+number and sizes of its files. Of its log: when something happened, whether that may be dropped from a full log, and,
+until the next unlock, whether the vault was locked then. Also the names and
 emails of everyone who has signed in, which every user can see when choosing who may view a secret.
+
+The log says who was signed in, and from which address and browser. What happens while your vault is locked is sealed
+with the server key until you next unlock it, so until then someone with the disk and that key could read it.
 
 ## Configuration
 
@@ -42,6 +46,7 @@ emails of everyone who has signed in, which every user can see when choosing who
 | `IRONLEAF_MAX_USER_MB` | `1024` | The most one user may store |
 | `IRONLEAF_MIN_FREE_GB` | `20` | Disk space that must stay free: new secrets are refused below it |
 | `IRONLEAF_TRUSTED_PROXIES` | none | Addresses or networks of reverse proxies whose `X-Forwarded-For` is believed, separated by commas |
+| `IRONLEAF_TAILNET_ADDRESS` | none | The one address that all devices on your tailnet seem to come from, as Ironleaf or its reverse proxy sees it. The log then shows "Tailnet" for it |
 | `IRONLEAF_DEV` | `0` | `1` adds a sign-in without a provider, for development. Refused unless the public URL is on localhost |
 | `RUST_LOG` | `info` | Log level |
 

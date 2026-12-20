@@ -502,6 +502,11 @@ pub fn secret_aad(secret_id: i64, field: &str) -> Vec<u8> {
     format!("ironleaf/v1/secret/{secret_id}/{field}").into_bytes()
 }
 
+/// Additional data for an event in a secret's log, whichever key seals it.
+pub fn event_aad(secret_id: i64, event_id: i64) -> Vec<u8> {
+    format!("ironleaf/v1/event/{secret_id}/{event_id}").into_bytes()
+}
+
 /// The key a blob's chunks are sealed with: its own, from the secret's content
 /// key.
 pub fn blob_key(cek: &[u8], blob_id: i64) -> Zeroizing<[u8; 32]> {

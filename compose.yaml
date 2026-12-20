@@ -25,7 +25,8 @@ services:
       IRONLEAF_OIDC_CLIENT_ID: ironleaf
       IRONLEAF_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
       # The reverse proxy's address or network, so that sign-ins are limited per
-      # visitor and not for everyone together.
+      # visitor and not for everyone together, and each secret's log has the
+      # visitor's address and not the proxy's.
       # IRONLEAF_TRUSTED_PROXIES: 172.16.0.0/12
       RUST_LOG: info
     secrets:
