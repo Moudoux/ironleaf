@@ -8,15 +8,21 @@ changing anything, and update it when a decision changes. Its §14 says what is 
 
 - `crates/ironleaf-server`: the axum binary. `main.rs` (commands, startup, `AppState`),
   `config.rs` (`IRONLEAF_*`), `http.rs` (router, headers, web app), `auth/` (OIDC, sessions, CSRF
-  header), `vault/` (data keys, unlocking), `throttle.rs` (sign-in limit, client address), `db.rs`
-  (SQLite, migrations, all queries), `crypto.rs` (sealing, key derivation), `sql_limit.rs` (time
+  header), `vault/` (data keys, unlocking), `secrets/` (`routes.rs` for owners, `links.rs` for
+  visitors, sealing and the sweeper), `blobs.rs` (sealed contents on disk), `throttle.rs` (request and
+  guess limits, client address), `db.rs` and `db/secrets.rs` (SQLite, migrations, all queries),
+  `crypto.rs` (sealing, key derivation), `sql_limit.rs` (time
   limit per statement). `tests.rs` has the harness for tests through the API.
+- `scripts/e2e/`: tests in a real Chrome. `cdp.mjs` drives it with real mouse events; `run.sh` gives any
+  script a fresh server.
 - `web/`: Vite, React, TypeScript and Tailwind v4. Colours are tokens in `src/index.css`.
   `src/lib/types.ts` mirrors the server's JSON by hand.
 
 ## Commands
 
 - `just check`: what CI runs (fmt, clippy with `-D warnings`, tests, lint, UI build).
+- `just e2e`: the link through a full sign-in, in Chrome. Not in CI, so run it after changing `/s`,
+  sign-in or `lib/link.ts`.
 - `just audit`: `cargo audit -D warnings`. It must stay clean.
 - `just dev`: server on :8080 and Vite on :5173. Open `http://localhost:5173`, not 127.0.0.1.
   "Dev sign-in" needs no provider (`IRONLEAF_DEV=1`).
@@ -32,6 +38,7 @@ The full list is in `docs/PLAN.md` §2. The ones easiest to break by accident:
 - **Link tokens, passwords and keys never reach a URL the server sees, a log or an error.**
 - **Expiry and view limits are checked in the transaction that counts the view**, never only by
   the sweeper.
+- **A view is counted under the owner's transition lock**, so locking can't race a reveal.
 - **Write transactions start with `BEGIN IMMEDIATE`.**
 - **Nothing extends a secret's life** past 30 days or loosens its rules.
 

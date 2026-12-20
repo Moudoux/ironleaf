@@ -6,9 +6,11 @@ use serde_json::{Value, json};
 
 use super::soft_passkey::SoftPasskey;
 use super::*;
+use crate::crypto::KdfParams;
 use crate::tests::{
     Harness, PASSPHRASE, call, harness, post_json, sign_in, sign_in_unlocked, unlock, user_id,
 };
+use crate::throttle::FREE_ATTEMPTS;
 
 const REGISTER: &str = "/api/vault/passkeys/register";
 const REGISTER_FINISH: &str = "/api/vault/passkeys/register/finish";
@@ -246,15 +248,20 @@ async fn a_dropped_request_keeps_argon2_to_one_run() {
         t: 8,
         p: 1,
     };
-    let run = v.argon2id(Zeroizing::new("x".into()), vec![0; 16], slow);
+    let run = v.argon.run(Zeroizing::new("x".into()), vec![0; 16], slow);
     let dropped = tokio::time::timeout(Duration::from_millis(1), run).await;
     assert!(dropped.is_err(), "still running");
-    assert_eq!(v.argon.available_permits(), 0, "freed under a running hash");
+    assert_eq!(
+        v.argon.permits().available_permits(),
+        0,
+        "freed under a running hash"
+    );
     // The next one waits for it, then runs.
-    v.argon2id(Zeroizing::new("x".into()), vec![0; 16], KdfParams::DEFAULT)
+    v.argon
+        .run(Zeroizing::new("x".into()), vec![0; 16], KdfParams::DEFAULT)
         .await
         .unwrap();
-    assert_eq!(v.argon.available_permits(), 1);
+    assert_eq!(v.argon.permits().available_permits(), 1);
 }
 
 /// However resets, unlocks and new unlockers interleave, a key in memory

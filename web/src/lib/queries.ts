@@ -1,9 +1,9 @@
 import { MutationCache, QueryCache, QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { api, isLocked, isUnauthorized } from "./api";
+import { api, isLocked, isNotFound, isUnauthorized } from "./api";
 import type { Device, Me } from "./types";
 
-export const keys = { me: ["me"], vault: ["vault"], devices: ["devices"] } as const;
+export const keys = { me: ["me"], vault: ["vault"], devices: ["devices"], secrets: ["secrets"], people: ["people"] } as const;
 
 export function makeQueryClient() {
   // The session ended or the vault was locked (in another tab, or by a restart):
@@ -21,7 +21,7 @@ export function makeQueryClient() {
     defaultOptions: {
       queries: {
         staleTime: 30_000,
-        retry: (n, e) => !isUnauthorized(e) && !isLocked(e) && n < 2,
+        retry: (n, e) => !isUnauthorized(e) && !isLocked(e) && !isNotFound(e) && n < 2,
       },
     },
   });

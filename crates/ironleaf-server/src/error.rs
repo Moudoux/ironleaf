@@ -29,6 +29,9 @@ pub enum AppError {
         _ => "Your vault is locked. Unlock it to continue.",
     })]
     Locked(VaultState),
+    /// The vault of the person who shared a secret is locked (423).
+    #[error("This secret is locked right now.")]
+    OwnerLocked,
     #[error("internal error")]
     Internal(String),
 }
@@ -50,6 +53,10 @@ impl IntoResponse for AppError {
                     VaultState::Setup => "vault_setup".into(),
                     _ => "vault_locked".into(),
                 };
+                StatusCode::LOCKED
+            }
+            Self::OwnerLocked => {
+                body["code"] = "owner_locked".into();
                 StatusCode::LOCKED
             }
             Self::Internal(detail) => {

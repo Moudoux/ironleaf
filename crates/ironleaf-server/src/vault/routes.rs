@@ -206,7 +206,11 @@ async fn set_passphrase(
     }
     let salt = crypto::random_secret::<16>()?.to_vec();
     let params = KdfParams::DEFAULT;
-    let stretched = st.vaults.argon2id(passphrase, salt.clone(), params).await?;
+    let stretched = st
+        .vaults
+        .argon
+        .run(passphrase, salt.clone(), params)
+        .await?;
     let kek = crypto::hkdf_key(stretched.as_ref(), &salt, INFO_PASSPHRASE);
     let make = |dek: &[u8; 32]| {
         new_unlocker(
@@ -247,12 +251,13 @@ async fn unlock_passphrase(
             "You haven't set a passphrase. Use your passkey or recovery code.".into(),
         ));
     };
-    st.vaults.begin_attempt(uid)?;
+    st.vaults.attempts.begin(uid)?;
     let params = KdfParams::decode(row.params.as_deref().unwrap_or_default())
         .ok_or_else(|| AppError::Internal("bad stored KDF parameters".into()))?;
     let stretched = st
         .vaults
-        .argon2id(passphrase, row.salt.clone(), params)
+        .argon
+        .run(passphrase, row.salt.clone(), params)
         .await?;
     let kek = crypto::hkdf_key(stretched.as_ref(), &row.salt, INFO_PASSPHRASE);
     finish_unlock(&st, uid, row, &kek, "That passphrase isn't right.").await?;
@@ -282,7 +287,7 @@ async fn unlock_recovery(
             "There's no recovery code for this account.".into(),
         ));
     };
-    st.vaults.begin_attempt(uid)?;
+    st.vaults.attempts.begin(uid)?;
     let kek = crypto::hkdf_key(bytes.as_ref(), &row.salt, INFO_RECOVERY);
     finish_unlock(&st, uid, row, &kek, "That recovery code isn't right.").await?;
     Ok(Json(json!({ "state": VaultState::Unlocked })))
@@ -591,7 +596,7 @@ async fn passkey_finish(
                 .ok_or_else(|| {
                     AppError::BadRequest("That passkey doesn't unlock your vault.".into())
                 })?;
-            st.vaults.begin_attempt(uid)?;
+            st.vaults.attempts.begin(uid)?;
             let kek = crypto::hkdf_key(&prf, &row.salt, INFO_PRF);
             finish_unlock(
                 &st,

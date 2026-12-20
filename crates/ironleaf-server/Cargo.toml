@@ -9,6 +9,8 @@ publish = false
 
 # The agreed set is in docs/PLAN.md §12; crates are added when first used.
 [dependencies]
+# Seals blobs in chunks (STREAM), so files never have to fit in memory.
+aead-stream = { version = "0.6.0", default-features = false, features = ["alloc"] }
 # Passphrases for the vault. `zeroize` wipes the hashes it starts and ends with.
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1", "json", "query"] }

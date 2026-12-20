@@ -22,25 +22,22 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tokio::sync::{OwnedMutexGuard, Semaphore};
+use tokio::sync::OwnedMutexGuard;
 use webauthn_rs::Webauthn;
 use webauthn_rs::prelude::{PasskeyAuthentication, PasskeyRegistration, Url};
 use zeroize::Zeroizing;
 
 use crate::AppState;
 use crate::config::Config;
-use crate::crypto::{self, KdfParams, MasterKey, UserKey, dek_aad};
+use crate::crypto::{self, ArgonQueue, MasterKey, UserKey, dek_aad};
 use crate::db::{self, NewUnlocker, Unlocker};
 use crate::error::{AppError, AppResult};
+use crate::throttle::Attempts;
 
 pub const KIND_PRF: &str = "prf";
 pub const KIND_PASSPHRASE: &str = "passphrase";
 pub const KIND_RECOVERY: &str = "recovery";
 
-/// Wrong passphrases, recovery codes or passkey keys allowed before attempts
-/// are spaced out.
-const FREE_ATTEMPTS: u32 = 5;
-const ATTEMPT_SPACING: Duration = Duration::from_secs(30);
 const CEREMONY_TTL: Duration = Duration::from_secs(300);
 /// Passkey ceremonies in progress: per user (the oldest is dropped) and in
 /// all (new ones are refused until some expire).
@@ -84,10 +81,9 @@ pub(crate) struct Transition(#[allow(dead_code)] OwnedMutexGuard<()>);
 /// Every unlocked user, plus what guards unlocking.
 pub struct Vaults {
     unlocked: RwLock<HashMap<i64, Arc<UserKey>>>,
-    /// Attempts per user since the last success: (count, time of the last).
-    attempts: Mutex<HashMap<i64, (u32, Instant)>>,
-    /// Argon2 uses 64 MiB per run: one at a time keeps the Pi alive.
-    argon: Arc<Semaphore>,
+    /// Wrong passphrases, recovery codes and passkey keys, per user.
+    attempts: Attempts,
+    argon: ArgonQueue,
     ceremonies: Mutex<HashMap<String, PendingCeremony>>,
     ceremony_seq: AtomicU64,
     /// Per user, setups, unlocks, locks, resets and changes of unlocker run
@@ -100,8 +96,8 @@ impl Vaults {
     pub fn new(cfg: &Config) -> Result<Self, String> {
         Ok(Self {
             unlocked: RwLock::default(),
-            attempts: Mutex::default(),
-            argon: Arc::new(Semaphore::new(1)),
+            attempts: Attempts::default(),
+            argon: ArgonQueue::default(),
             ceremonies: Mutex::default(),
             ceremony_seq: AtomicU64::new(0),
             transitions: Mutex::default(),
@@ -125,26 +121,6 @@ impl Vaults {
         self.unlocked.write().unwrap().remove(&user_id);
     }
 
-    /// Start an unlock attempt: refuse it while attempts are spaced out,
-    /// or count it as a failure until [`Self::clear_failures`] says it
-    /// worked. Checking and counting under one lock means requests sent at
-    /// once can't all pass the check before the first one fails (Argon2 is
-    /// slow, and runs one at a time, so they would otherwise queue up
-    /// unthrottled).
-    fn begin_attempt(&self, user_id: i64) -> AppResult<()> {
-        let mut map = self.attempts.lock().unwrap();
-        let e = map.entry(user_id).or_insert((0, Instant::now()));
-        if e.0 >= FREE_ATTEMPTS && e.1.elapsed() < ATTEMPT_SPACING {
-            return Err(AppError::TooManyRequests(format!(
-                "Too many wrong attempts. Wait {} seconds and try again.",
-                (ATTEMPT_SPACING - e.1.elapsed()).as_secs().max(1)
-            )));
-        }
-        e.0 += 1;
-        e.1 = Instant::now();
-        Ok(())
-    }
-
     /// Wait for the user's transition lock (entries are tiny, and one per
     /// user who has used their vault since the start).
     pub(crate) async fn transition(&self, user_id: i64) -> Transition {
@@ -156,35 +132,6 @@ impl Vaults {
             .or_default()
             .clone();
         Transition(lock.lock_owned().await)
-    }
-
-    fn clear_failures(&self, user_id: i64) {
-        self.attempts.lock().unwrap().remove(&user_id);
-    }
-
-    /// Argon2id on a blocking thread, one run at a time server-wide. The
-    /// permit goes with the run, not the request: a blocking task can't be
-    /// cancelled, so a dropped request must not let a second run start
-    /// beside it.
-    pub(crate) async fn argon2id(
-        &self,
-        passphrase: Zeroizing<String>,
-        salt: Vec<u8>,
-        params: KdfParams,
-    ) -> AppResult<Zeroizing<[u8; 32]>> {
-        let permit = self
-            .argon
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|e| AppError::Internal(e.to_string()))?;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            crypto::argon2id(passphrase.as_bytes(), &salt, params)
-        })
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))?
-        .map_err(AppError::from)
     }
 
     fn put_ceremony(&self, user_id: i64, ceremony: Ceremony) -> AppResult<String> {
@@ -293,8 +240,9 @@ async fn reset(st: &AppState, user_id: i64) -> AppResult<()> {
     let task = tokio::spawn(async move {
         let held = st.vaults.transition(user_id).await;
         st.vaults.close(user_id, &held);
-        db::reset_vault(&st.db, user_id).await?;
-        st.vaults.clear_failures(user_id);
+        let files = db::reset_vault(&st.db, user_id).await?;
+        st.blobs.remove(files).await;
+        st.vaults.attempts.clear(user_id);
         Ok(())
     });
     task.await
@@ -407,7 +355,7 @@ async fn with_dek_or_create(
 }
 
 /// Open the DEK from `row` with `kek` and put it to work. The attempt was
-/// counted by [`Vaults::begin_attempt`]; success clears the count. `row` was
+/// counted by [`Attempts::begin`]; success clears the count. `row` was
 /// read before the slow key derivation, so it is checked again under the
 /// transition lock: a reset or removal in between wins.
 async fn finish_unlock(
@@ -427,7 +375,7 @@ async fn finish_unlock(
             "The ways to unlock changed meanwhile. Reload the page and try again.".into(),
         ));
     }
-    st.vaults.clear_failures(user_id);
+    st.vaults.attempts.clear(user_id);
     st.vaults.open(user_id, key, &held);
     tracing::info!(user_id, kind = %row.kind, "unlocked vault");
     Ok(())

@@ -1,4 +1,6 @@
-//! Sign-in throttling, from Ferrofluid: a token bucket per client address, in
+//! Limits on requests and on guesses, from Ferrofluid.
+//!
+//! Requests that need no session (signing in, links) go through a token bucket per client address, in
 //! memory with a hard cap on entries.
 //!
 //! The client is the TCP peer, unless that peer is a trusted reverse proxy
@@ -20,6 +22,7 @@ use serde_json::json;
 
 use crate::AppState;
 use crate::config::{TrustedProxies, canonical};
+use crate::error::{AppError, AppResult};
 
 /// `/auth/login` and `/auth/callback`, of which a sign-in uses one each: a
 /// burst of 60, then one a second. Generous, as every device on the tailnet
@@ -27,6 +30,13 @@ use crate::config::{TrustedProxies, canonical};
 pub const SIGN_IN_LIMIT: Limit = Limit {
     burst: 60,
     per_minute: 60,
+};
+/// Opening and revealing links: a burst of 120, then two a second. Generous for
+/// the same reason. Guessing a 32-byte token is hopeless anyway, and passwords
+/// have [`Attempts`]; this only bounds the load.
+pub const LINK_LIMIT: Limit = Limit {
+    burst: 120,
+    per_minute: 120,
 };
 /// Clients tracked per limiter, at most.
 pub const MAX_CLIENTS: usize = 4096;
@@ -172,6 +182,15 @@ fn too_many(wait: Duration) -> Response {
 
 /// Middleware for the routes that take part in signing in.
 pub async fn sign_in(State(st): State<AppState>, req: Request, next: Next) -> Response {
+    limited(&st, &st.sign_ins, req, next).await
+}
+
+/// Middleware for the routes that take a link.
+pub async fn links(State(st): State<AppState>, req: Request, next: Next) -> Response {
+    limited(&st, &st.link_requests, req, next).await
+}
+
+async fn limited(st: &AppState, limiter: &RateLimiter, req: Request, next: Next) -> Response {
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -179,11 +198,45 @@ pub async fn sign_in(State(st): State<AppState>, req: Request, next: Next) -> Re
     // Without a TCP peer (in-process tests) everyone shares one bucket.
     let ip = client_ip(peer, req.headers(), &st.cfg.trusted_proxies)
         .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-    if let Err(wait) = st.sign_ins.hit(ip, Instant::now()) {
-        tracing::warn!(%ip, "sign-in throttled");
+    if let Err(wait) = limiter.hit(ip, Instant::now()) {
+        tracing::warn!(%ip, path = req.uri().path(), "throttled");
         return too_many(wait);
     }
     next.run(req).await
+}
+
+/// Wrong guesses allowed before they are spaced out.
+pub const FREE_ATTEMPTS: u32 = 5;
+const ATTEMPT_SPACING: Duration = Duration::from_secs(30);
+
+/// Counts guesses at a secret value, per vault or per shared secret, since the
+/// last right one: (count, time of the last).
+#[derive(Default)]
+pub struct Attempts(Mutex<HashMap<i64, (u32, Instant)>>);
+
+impl Attempts {
+    /// Start an attempt: refuse it while attempts are spaced out, or count it as
+    /// a failure until [`Self::clear`] says it worked. Checking and counting
+    /// under one lock means requests sent at once can't all pass the check
+    /// before the first one fails (Argon2 is slow, and runs one at a time, so
+    /// they would otherwise queue up unthrottled).
+    pub fn begin(&self, id: i64) -> AppResult<()> {
+        let mut map = self.0.lock().unwrap();
+        let e = map.entry(id).or_insert((0, Instant::now()));
+        if e.0 >= FREE_ATTEMPTS && e.1.elapsed() < ATTEMPT_SPACING {
+            return Err(AppError::TooManyRequests(format!(
+                "Too many wrong attempts. Wait {} seconds and try again.",
+                (ATTEMPT_SPACING - e.1.elapsed()).as_secs().max(1)
+            )));
+        }
+        e.0 += 1;
+        e.1 = Instant::now();
+        Ok(())
+    }
+
+    pub fn clear(&self, id: i64) {
+        self.0.lock().unwrap().remove(&id);
+    }
 }
 
 #[cfg(test)]

@@ -7,23 +7,36 @@ import { Leaf } from "@/components/Leaf";
 import { SaveRecoveryCode } from "@/components/VaultParts";
 import { Button } from "@/components/ui/button";
 import { isUnauthorized } from "@/lib/api";
+import { EMPTY_DRAFT } from "@/lib/draft";
 import { useMe, useSignOut } from "@/lib/queries";
 import type { Me } from "@/lib/types";
+import { Create } from "@/routes/Create";
 import { Home } from "@/routes/Home";
 import { Login } from "@/routes/Login";
 import { Settings } from "@/routes/Settings";
+import { SecretPage } from "@/routes/SecretPage";
 import { Setup } from "@/routes/Setup";
 import { Unlock } from "@/routes/Unlock";
+import { View } from "@/routes/View";
 
+/** A link's page comes before everything else: it works signed out, and with one's own vault locked. */
 export function App() {
-  const me = useMe();
   const [location] = useLocation();
+  return location === "/s" ? <View /> : <Main location={location} />;
+}
+
+function Main({ location }: { location: string }) {
+  const me = useMe();
   // Shown once, so it is held here, above every screen that a refetch or a lost connection could
   // swap out, until it's been saved.
   const [code, setCode] = useState<string | null>(null);
+  // What's typed for a new secret, held here for the same reason. Not for whoever signs in next.
+  const [draft, setDraft] = useState(EMPTY_DRAFT);
+  const signedOut = isUnauthorized(me.error);
+  if (signedOut && draft !== EMPTY_DRAFT) setDraft(EMPTY_DRAFT);
   if (code !== null) return <SaveRecoveryCode code={code} onDone={() => setCode(null)} />;
 
-  if (isUnauthorized(me.error)) return <Login />;
+  if (signedOut) return <Login />;
   // A failed refetch keeps what is on screen.
   if (!me.data) return me.isError ? <ServerDown error={me.error} onRetry={() => void me.refetch()} /> : <Loading />;
 
@@ -39,6 +52,10 @@ export function App() {
             <Route path="/">
               <Home vault={vault} />
             </Route>
+            <Route path="/new">
+              {vault === "setup" ? <Redirect to="/setup" replace /> : <Create draft={draft} onChange={setDraft} />}
+            </Route>
+            <Route path="/secrets/:id">{({ id }) => <SecretPage key={id} id={Number(id)} />}</Route>
             <Route path="/settings">
               <Settings vault={vault} onCode={setCode} />
             </Route>

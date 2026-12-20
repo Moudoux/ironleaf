@@ -36,6 +36,11 @@ check:
     cargo test --locked
     cd web && pnpm install --frozen-lockfile && pnpm lint && pnpm build
 
+# A link through a full sign-in, in a real browser (needs Chrome)
+e2e: web-build
+    cargo build --locked
+    scripts/e2e/run.sh scripts/e2e/link-sign-in.mjs
+
 # Rust dependencies against the RustSec advisories
 audit:
     cargo audit -D warnings

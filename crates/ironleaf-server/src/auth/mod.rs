@@ -55,7 +55,7 @@ fn set_cookie(st: &AppState, name: &str, value: &str, max_age: i64) -> HeaderVal
     .expect("cookie values are base64url")
 }
 
-fn random_token() -> AppResult<String> {
+pub(crate) fn random_token() -> AppResult<String> {
     Ok(URL_SAFE_NO_PAD.encode(crate::crypto::random_secret::<32>()?.as_ref()))
 }
 
@@ -118,6 +118,21 @@ impl FromRequestParts<AppState> for CurrentUser {
     async fn from_request_parts(parts: &mut Parts, st: &AppState) -> AppResult<Self> {
         let CurrentSession(s) = CurrentSession::from_request_parts(parts, st).await?;
         Ok(Self(s.user_id))
+    }
+}
+
+/// The signed-in user's ID, or `None`: some links can be opened by anyone.
+pub struct Visitor(pub Option<i64>);
+
+impl FromRequestParts<AppState> for Visitor {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, st: &AppState) -> AppResult<Self> {
+        match CurrentUser::from_request_parts(parts, st).await {
+            Ok(CurrentUser(id)) => Ok(Self(Some(id))),
+            Err(AppError::Unauthorized) => Ok(Self(None)),
+            Err(e) => Err(e),
+        }
     }
 }
 

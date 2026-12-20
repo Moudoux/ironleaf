@@ -1,0 +1,326 @@
+//! `/api/secrets`: an owner's secrets. Every query names the owner, so another
+//! user's secret is a plain 404. `/api/people`: who can be chosen as a viewer.
+//!
+//! Request bodies here hold secrets and are never logged.
+
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use zeroize::Zeroizing;
+
+use super::{Draft, open_field, read_text};
+use crate::AppState;
+use crate::auth::{self, CurrentUser};
+use crate::crypto::{self, UserKey, secret_aad};
+use crate::db::secrets::{self as rows, Owned, Person, Published, Tightened};
+use crate::error::{AppError, AppResult};
+use crate::vault;
+
+const MAX_TEXT: usize = 1024 * 1024;
+/// JSON escapes can take six bytes for one of text.
+const MAX_BODY: usize = 7 * MAX_TEXT;
+const MAX_LABEL_CHARS: usize = 100;
+const MIN_PASSWORD_CHARS: usize = 8;
+const MAX_PASSWORD_BYTES: usize = 1024;
+const MIN_LIFETIME: i64 = 5 * 60;
+const MAX_LIFETIME: i64 = 30 * 24 * 3600;
+const MAX_VIEWS: i64 = 1000;
+const MAX_VIEWERS: usize = 100;
+
+#[derive(Deserialize)]
+struct CreateBody {
+    text: String,
+    label: Option<String>,
+    /// Seconds from publishing.
+    lifetime: i64,
+    /// `link` (anyone who has it), `users` (anyone signed in) or `chosen`.
+    access: String,
+    #[serde(default)]
+    viewers: Vec<i64>,
+    password: Option<String>,
+    view_limit: Option<i64>,
+}
+
+fn bad<T>(message: impl Into<String>) -> AppResult<T> {
+    Err(AppError::BadRequest(message.into()))
+}
+
+fn check(uid: i64, b: CreateBody) -> AppResult<Draft> {
+    // First, so that each is wiped however this ends.
+    let text = Zeroizing::new(b.text);
+    let password = b.password.map(Zeroizing::new);
+    let label = b.label.map(Zeroizing::new);
+
+    if text.trim().is_empty() {
+        return bad("Write something to share.");
+    }
+    if text.len() > MAX_TEXT {
+        return bad("That text is too long: the most is 1 MB.");
+    }
+    if let Some(p) = &password {
+        if p.chars().count() < MIN_PASSWORD_CHARS {
+            return bad(format!(
+                "Use at least {MIN_PASSWORD_CHARS} characters for the password."
+            ));
+        }
+        if p.len() > MAX_PASSWORD_BYTES {
+            return bad("That password is too long.");
+        }
+    }
+    let label = label
+        .map(|l| {
+            let mut clean = Zeroizing::new(String::with_capacity(l.len()));
+            clean.extend(l.trim().chars().filter(|c| !c.is_control()));
+            clean
+        })
+        .filter(|l| !l.is_empty());
+    if label
+        .as_ref()
+        .is_some_and(|l| l.chars().count() > MAX_LABEL_CHARS)
+    {
+        return bad(format!(
+            "That label is too long: the most is {MAX_LABEL_CHARS} characters."
+        ));
+    }
+    if !(MIN_LIFETIME..=MAX_LIFETIME).contains(&b.lifetime) {
+        return bad("Choose a lifetime from 5 minutes to 30 days.");
+    }
+    if b.view_limit.is_some_and(|n| !(1..=MAX_VIEWS).contains(&n)) {
+        return bad(format!("Choose a view limit from 1 to {MAX_VIEWS}."));
+    }
+    let mut viewers = b.viewers;
+    viewers.retain(|id| *id != uid);
+    viewers.sort_unstable();
+    viewers.dedup();
+    let access = match b.access.as_str() {
+        "link" => "link",
+        "users" => "users",
+        "chosen" if viewers.is_empty() => return bad("Choose at least one person."),
+        "chosen" if viewers.len() > MAX_VIEWERS => {
+            return bad(format!("Choose at most {MAX_VIEWERS} people."));
+        }
+        "chosen" => "chosen",
+        _ => return bad("Choose who can view it."),
+    };
+    if access != "chosen" {
+        viewers.clear();
+    }
+    Ok(Draft {
+        text,
+        label,
+        password,
+        access,
+        viewers,
+        view_limit: b.view_limit,
+        lifetime: b.lifetime,
+    })
+}
+
+/// `POST /api/secrets`: a draft, which has no link until it is published.
+async fn create(
+    State(st): State<AppState>,
+    CurrentUser(uid): CurrentUser,
+    Json(body): Json<CreateBody>,
+) -> AppResult<Json<Value>> {
+    let id = super::create(&st, uid, check(uid, body)?).await?;
+    Ok(Json(json!({ "id": id })))
+}
+
+/// `POST /api/secrets/{id}/publish`: starts its lifetime and returns the link.
+async fn publish(
+    State(st): State<AppState>,
+    CurrentUser(uid): CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    let _held = st.vaults.transition(uid).await;
+    let key = vault::require(&st, uid).await?;
+    let token = Zeroizing::new(auth::random_token()?);
+    let sealed = crypto::seal_with(key.dek(), &secret_aad(id, "token"), token.as_bytes())?;
+    match rows::publish(&st.db, uid, id, &auth::hash(&token), &sealed).await? {
+        Published::Yes => {}
+        Published::Incomplete => {
+            return Err(AppError::Conflict(
+                "Not everything in it has been saved. Please create it again.".into(),
+            ));
+        }
+        Published::NotFound => return Err(AppError::NotFound),
+    }
+    tracing::info!(user_id = uid, secret_id = id, "published a secret");
+    Ok(Json(json!({ "link": link(&st, &token) })))
+}
+
+/// The token goes after `#`, which browsers never send.
+fn link(st: &AppState, token: &str) -> String {
+    format!("{}/s#{token}", st.cfg.public_url)
+}
+
+#[derive(Serialize)]
+struct Info {
+    id: i64,
+    /// `live` or `destroyed`; `closing` while its last view's downloads finish.
+    state: String,
+    label: Option<String>,
+    access: String,
+    has_password: bool,
+    views: i64,
+    view_limit: Option<i64>,
+    size: i64,
+    published_at: i64,
+    expires_at: i64,
+    destroyed_at: Option<i64>,
+    reason: Option<String>,
+}
+
+fn info(key: &UserKey, s: Owned) -> AppResult<Info> {
+    let label = match &s.label {
+        Some(l) => Some(open_field(key, s.id, "label", l)?.to_string()),
+        None => None,
+    };
+    Ok(Info {
+        id: s.id,
+        state: s.state,
+        label,
+        access: s.access,
+        has_password: s.has_password,
+        views: s.views,
+        view_limit: s.view_limit,
+        size: s.size,
+        published_at: s.published_at,
+        expires_at: s.expires_at,
+        destroyed_at: s.destroyed_at,
+        reason: s.reason,
+    })
+}
+
+/// `GET /api/secrets`: newest first, with those destroyed in the last 90 days.
+async fn list(
+    State(st): State<AppState>,
+    CurrentUser(uid): CurrentUser,
+) -> AppResult<Json<Vec<Info>>> {
+    let key = vault::require(&st, uid).await?;
+    let all = rows::list(&st.db, uid).await?;
+    let all: AppResult<Vec<Info>> = all.into_iter().map(|s| info(&key, s)).collect();
+    Ok(Json(all?))
+}
+
+#[derive(Serialize)]
+struct Details {
+    #[serde(flatten)]
+    info: Info,
+    /// Only while it's live.
+    link: Option<String>,
+    viewers: Vec<Person>,
+}
+
+async fn details_of(st: &AppState, uid: i64, id: i64) -> AppResult<Json<Details>> {
+    let key = vault::require(st, uid).await?;
+    let s = rows::owned(&st.db, uid, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let link = match &s.token {
+        Some(t) => Some(link(st, &open_field(&key, id, "token", t)?)),
+        None => None,
+    };
+    Ok(Json(Details {
+        info: info(&key, s)?,
+        link,
+        viewers: rows::viewers(&st.db, id).await?,
+    }))
+}
+
+/// `GET /api/secrets/{id}`
+async fn details(
+    State(st): State<AppState>,
+    CurrentUser(uid): CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Details>> {
+    details_of(&st, uid, id).await
+}
+
+#[derive(Deserialize)]
+struct TightenBody {
+    /// Unix seconds, sooner than now set.
+    expires_at: Option<i64>,
+    view_limit: Option<i64>,
+}
+
+/// `PATCH /api/secrets/{id}`: a shorter life or a lower view limit, never more.
+async fn tighten(
+    State(st): State<AppState>,
+    CurrentUser(uid): CurrentUser,
+    Path(id): Path<i64>,
+    Json(b): Json<TightenBody>,
+) -> AppResult<Json<Details>> {
+    if b.view_limit.is_some_and(|n| !(1..=MAX_VIEWS).contains(&n)) {
+        return bad(format!("Choose a view limit from 1 to {MAX_VIEWS}."));
+    }
+    match rows::tighten(&st.db, uid, id, b.expires_at, b.view_limit).await? {
+        Tightened::Yes => {}
+        Tightened::NotFound => return Err(AppError::NotFound),
+        Tightened::BadExpiry => return bad("Choose a time sooner than it expires now."),
+        Tightened::LimitNotLower => return bad("The view limit can only be lowered."),
+        Tightened::LimitUsed => {
+            return bad("It has been viewed that often already. Revoke it to end it now.");
+        }
+    }
+    tracing::info!(user_id = uid, secret_id = id, "tightened a secret");
+    details_of(&st, uid, id).await
+}
+
+/// `DELETE /api/secrets/{id}`: destroys it now. Works while the vault is locked,
+/// as it takes no key.
+async fn revoke(
+    State(st): State<AppState>,
+    CurrentUser(uid): CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<StatusCode> {
+    let files = rows::revoke(&st.db, uid, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    st.blobs.remove(files).await;
+    st.link_passwords.attempts.clear(id);
+    tracing::info!(user_id = uid, secret_id = id, "revoked a secret");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/secrets/{id}/open`: the owner's own look at it, which isn't a view.
+async fn open(
+    State(st): State<AppState>,
+    CurrentUser(uid): CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    let key = vault::require(&st, uid).await?;
+    let s = rows::owned(&st.db, uid, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let cek = s.cek.ok_or(AppError::NotFound)?;
+    let text = read_text(&st, &key, id, &cek).await?;
+    // It may have been locked while this was reading.
+    vault::require(&st, uid).await?;
+    Ok(Json(json!({ "text": text.as_str() })))
+}
+
+/// `GET /api/people`: everyone else who has signed in here, with their email, so
+/// that two people with one name can be told apart.
+async fn people(
+    State(st): State<AppState>,
+    CurrentUser(uid): CurrentUser,
+) -> AppResult<Json<Vec<Person>>> {
+    Ok(Json(rows::people(&st.db, uid).await?))
+}
+
+pub fn routes() -> Router<AppState> {
+    let body_limit = DefaultBodyLimit::max(MAX_BODY);
+    Router::new()
+        .route("/api/secrets", get(list).post(create).layer(body_limit))
+        .route(
+            "/api/secrets/{id}",
+            get(details).patch(tighten).delete(revoke),
+        )
+        .route("/api/secrets/{id}/publish", post(publish))
+        .route("/api/secrets/{id}/open", post(open))
+        .route("/api/people", get(people))
+}

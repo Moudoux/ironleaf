@@ -60,3 +60,73 @@ export interface Ceremony {
   challenge_id: string;
   options: { publicKey: unknown };
 }
+
+// secrets/routes.rs
+
+export type Access = "link" | "users" | "chosen";
+
+/** `GET /api/people`, and a secret's chosen people */
+export interface Person {
+  id: number;
+  name: string | null;
+  email: string | null;
+}
+
+/** One of `GET /api/secrets` */
+export interface Secret {
+  id: number;
+  /** `closing`: its last view is used, but that view's downloads may finish. */
+  state: "live" | "closing" | "destroyed";
+  label: string | null;
+  access: Access;
+  has_password: boolean;
+  views: number;
+  /** Null: only time ends it. */
+  view_limit: number | null;
+  /** Bytes. */
+  size: number;
+  published_at: number;
+  expires_at: number;
+  destroyed_at: number | null;
+  reason: "expired" | "views" | "revoked" | null;
+}
+
+/** `GET` and `PATCH /api/secrets/{id}` */
+export interface SecretDetails extends Secret {
+  /** Only while it's live. */
+  link: string | null;
+  viewers: Person[];
+}
+
+/** `POST /api/secrets` */
+export interface NewSecret {
+  text: string;
+  label?: string;
+  /** Seconds. */
+  lifetime: number;
+  access: Access;
+  viewers?: number[];
+  password?: string;
+  view_limit?: number;
+}
+
+// secrets/links.rs
+
+/** `POST /api/link/open` */
+export interface OpenedLink {
+  status: "ready" | "sign_in" | "refused" | "locked";
+  /** Only for someone who may view it. */
+  facts?: {
+    expires_at: number;
+    password: boolean;
+    last_view: boolean;
+    own: boolean;
+  };
+}
+
+/** `POST /api/link/reveal` */
+export interface RevealedSecret {
+  text: string;
+  /** That was the last view. */
+  destroyed: boolean;
+}

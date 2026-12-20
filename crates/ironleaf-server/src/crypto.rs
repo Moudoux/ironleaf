@@ -4,6 +4,9 @@
 //! each blob to its row and purpose, so blobs can't be swapped between rows.
 //! Blob layout: `version (1) || nonce (24) || ciphertext and tag`.
 //!
+//! Text and files are sealed in chunks instead ([`BlobSealer`]), so that files
+//! never have to fit in memory.
+//!
 //! Two kinds of key:
 //! - [`MasterKey`], the server key, from a file: seals stored passkeys and adds
 //!   an outer layer to every wrapped data key, so a leaked database without the
@@ -13,9 +16,12 @@
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::sync::Arc;
 
+use aead_stream::{DecryptorBE32, EncryptorBE32};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
 const VERSION: u8 = 1;
@@ -133,6 +139,127 @@ pub fn open_with(key: &[u8; 32], aad: &[u8], blob: &[u8]) -> Result<Plaintext, C
         .map_err(|_| CryptoError::Decrypt)
 }
 
+// --- Blobs: sealed in chunks -------------------------------------------------
+
+/// Plaintext in each chunk of a blob but the last, which may hold less.
+pub const CHUNK: usize = 64 * 1024;
+const TAG_LEN: usize = 16;
+const SEALED_CHUNK: usize = CHUNK + TAG_LEN;
+/// The 24-byte nonce without STREAM's chunk number (4) and last-chunk mark (1).
+const PREFIX_LEN: usize = NONCE_LEN - 5;
+const HEADER_LEN: usize = 1 + PREFIX_LEN;
+
+/// Seals a blob with the STREAM construction: the chunk number and whether it is
+/// the last are part of each nonce, so chunks can't be reordered, dropped or cut
+/// off. Layout: `version (1) || nonce prefix (19) || chunks`, each chunk
+/// `ciphertext || tag`.
+pub struct BlobSealer {
+    stream: EncryptorBE32<XChaCha20Poly1305>,
+    aad: Vec<u8>,
+}
+
+impl BlobSealer {
+    /// The sealer, and the header that comes before the chunks.
+    pub fn new(key: &[u8; 32], aad: Vec<u8>) -> Result<(Self, [u8; HEADER_LEN]), CryptoError> {
+        let mut header = [VERSION; HEADER_LEN];
+        getrandom::fill(&mut header[1..]).map_err(|_| CryptoError::Rng)?;
+        let prefix = header[1..].try_into().map_err(|_| CryptoError::Encrypt)?;
+        let stream = EncryptorBE32::from_aead(XChaCha20Poly1305::new(key.into()), prefix);
+        Ok((Self { stream, aad }, header))
+    }
+
+    /// Any chunk but the last: exactly [`CHUNK`] bytes.
+    pub fn next(&mut self, chunk: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        if chunk.len() != CHUNK {
+            return Err(CryptoError::Encrypt);
+        }
+        let aad = &self.aad;
+        self.stream
+            .encrypt_next(Payload { msg: chunk, aad })
+            .map_err(|_| CryptoError::Encrypt)
+    }
+
+    /// The last chunk: up to [`CHUNK`] bytes, or none for an empty blob.
+    pub fn last(self, chunk: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        if chunk.len() > CHUNK {
+            return Err(CryptoError::Encrypt);
+        }
+        let aad = &self.aad;
+        self.stream
+            .encrypt_last(Payload { msg: chunk, aad })
+            .map_err(|_| CryptoError::Encrypt)
+    }
+}
+
+/// Opens what [`BlobSealer`] sealed, chunk by chunk. The blob is only whole once
+/// [`Self::last`] has succeeded.
+pub struct BlobOpener {
+    stream: DecryptorBE32<XChaCha20Poly1305>,
+    aad: Vec<u8>,
+}
+
+impl BlobOpener {
+    pub fn new(key: &[u8; 32], aad: Vec<u8>, header: &[u8]) -> Result<Self, CryptoError> {
+        if header.len() != HEADER_LEN || header[0] != VERSION {
+            return Err(CryptoError::Decrypt);
+        }
+        let prefix = header[1..].try_into().map_err(|_| CryptoError::Decrypt)?;
+        let stream = DecryptorBE32::from_aead(XChaCha20Poly1305::new(key.into()), prefix);
+        Ok(Self { stream, aad })
+    }
+
+    pub fn next(&mut self, chunk: &[u8]) -> Result<Plaintext, CryptoError> {
+        let aad = &self.aad;
+        self.stream
+            .decrypt_next(Payload { msg: chunk, aad })
+            .map(Zeroizing::new)
+            .map_err(|_| CryptoError::Decrypt)
+    }
+
+    pub fn last(self, chunk: &[u8]) -> Result<Plaintext, CryptoError> {
+        let aad = &self.aad;
+        self.stream
+            .decrypt_last(Payload { msg: chunk, aad })
+            .map(Zeroizing::new)
+            .map_err(|_| CryptoError::Decrypt)
+    }
+}
+
+/// A whole blob at once, for text.
+pub fn seal_blob(key: &[u8; 32], aad: Vec<u8>, msg: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let (mut sealer, header) = BlobSealer::new(key, aad)?;
+    let mut out = Vec::with_capacity(HEADER_LEN + msg.len() + (msg.len() / CHUNK + 1) * TAG_LEN);
+    out.extend_from_slice(&header);
+    let mut chunks = msg.chunks(CHUNK).peekable();
+    while let Some(chunk) = chunks.next() {
+        if chunks.peek().is_none() {
+            out.extend(sealer.last(chunk)?);
+            return Ok(out);
+        }
+        out.extend(sealer.next(chunk)?);
+    }
+    out.extend(sealer.last(&[])?);
+    Ok(out)
+}
+
+pub fn open_blob(key: &[u8; 32], aad: Vec<u8>, blob: &[u8]) -> Result<Plaintext, CryptoError> {
+    let (header, body) = blob
+        .split_at_checked(HEADER_LEN)
+        .ok_or(CryptoError::Decrypt)?;
+    let mut opener = BlobOpener::new(key, aad, header)?;
+    // Never grows, which would leave copies of the plaintext behind.
+    let mut out = Zeroizing::new(Vec::with_capacity(body.len()));
+    let mut chunks = body.chunks(SEALED_CHUNK).peekable();
+    while let Some(chunk) = chunks.next() {
+        if chunks.peek().is_none() {
+            out.extend_from_slice(&opener.last(chunk)?);
+            return Ok(out);
+        }
+        out.extend_from_slice(&opener.next(chunk)?);
+    }
+    Err(CryptoError::Decrypt)
+}
+
 /// `N` random bytes from the OS, wiped when dropped.
 pub fn random_secret<const N: usize>() -> Result<Zeroizing<[u8; N]>, CryptoError> {
     let mut buf = Zeroizing::new([0u8; N]);
@@ -202,6 +329,18 @@ impl KdfParams {
         }
     };
 
+    /// For link passwords: 19 MiB, 2 passes. Less than for a vault, as the
+    /// verifier is sealed and guesses go through the server.
+    pub const LINK: KdfParams = if cfg!(test) {
+        KdfParams::DEFAULT
+    } else {
+        KdfParams {
+            m_kib: 19 * 1024,
+            t: 2,
+            p: 1,
+        }
+    };
+
     pub fn encode(&self) -> String {
         format!("m={},t={},p={}", self.m_kib, self.t, self.p)
     }
@@ -248,6 +387,42 @@ pub fn argon2id(
         .hash_password_into(passphrase, salt, out.as_mut())
         .map_err(|_| CryptoError::Kdf)?;
     Ok(out)
+}
+
+/// Runs Argon2id on a blocking thread, one at a time per queue: each run takes
+/// tens of megabytes, and one at a time keeps the Pi alive.
+pub struct ArgonQueue(Arc<Semaphore>);
+
+impl Default for ArgonQueue {
+    fn default() -> Self {
+        Self(Arc::new(Semaphore::new(1)))
+    }
+}
+
+impl ArgonQueue {
+    /// The permit goes with the run, not the request: a blocking task can't be
+    /// cancelled, so a dropped request must not let a second run start beside
+    /// it.
+    pub async fn run(
+        &self,
+        passphrase: Zeroizing<String>,
+        salt: Vec<u8>,
+        params: KdfParams,
+    ) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+        let permit = self.0.clone().acquire_owned().await;
+        let permit = permit.map_err(|_| CryptoError::Kdf)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            argon2id(passphrase.as_bytes(), &salt, params)
+        })
+        .await
+        .map_err(|_| CryptoError::Kdf)?
+    }
+
+    #[cfg(test)]
+    pub fn permits(&self) -> &Arc<Semaphore> {
+        &self.0
+    }
 }
 
 /// Crockford base32 (no padding), for recovery codes.
@@ -311,6 +486,23 @@ pub fn passkey_aad(user_id: i64, credential_id: &str) -> Vec<u8> {
     format!("ironleaf/v1/passkey/{user_id}/{credential_id}").into_bytes()
 }
 
+/// Additional data for one of a secret's sealed fields: `cek`, `token`,
+/// `password` or `label`.
+pub fn secret_aad(secret_id: i64, field: &str) -> Vec<u8> {
+    format!("ironleaf/v1/secret/{secret_id}/{field}").into_bytes()
+}
+
+/// The key a blob's chunks are sealed with: its own, from the secret's content
+/// key.
+pub fn blob_key(cek: &[u8], blob_id: i64) -> Zeroizing<[u8; 32]> {
+    hkdf_key(cek, &[], &format!("ironleaf/blob/v1/{blob_id}"))
+}
+
+/// Additional data for every chunk of a blob.
+pub fn blob_aad(secret_id: i64, blob_id: i64) -> Vec<u8> {
+    format!("ironleaf/v1/blob/{secret_id}/{blob_id}").into_bytes()
+}
+
 #[cfg(test)]
 impl MasterKey {
     pub fn for_tests(byte: u8) -> Self {
@@ -341,6 +533,52 @@ mod tests {
             bad[i] ^= 1;
             assert!(key.open(b"a", &bad).is_err(), "byte {i}");
             assert!(key.open(b"a", &blob[..i]).is_err(), "cut at {i}");
+        }
+    }
+
+    #[test]
+    fn blobs_of_every_length_roundtrip() {
+        for len in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 2 * CHUNK, 3 * CHUNK + 7] {
+            let msg: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let blob = seal_blob(&[1; 32], b"a".to_vec(), &msg).unwrap();
+            let opened = open_blob(&[1; 32], b"a".to_vec(), &blob).unwrap();
+            assert!(*opened == msg, "{len}");
+            assert!(open_blob(&[2; 32], b"a".to_vec(), &blob).is_err());
+            assert!(open_blob(&[1; 32], b"b".to_vec(), &blob).is_err());
+        }
+    }
+
+    #[test]
+    fn refuses_blobs_with_chunks_swapped_dropped_repeated_or_cut() {
+        let msg = vec![7u8; 3 * CHUNK + 100];
+        let blob = seal_blob(&[1; 32], Vec::new(), &msg).unwrap();
+        let (header, body) = blob.split_at(HEADER_LEN);
+        let chunks: Vec<&[u8]> = body.chunks(SEALED_CHUNK).collect();
+        assert_eq!(chunks.len(), 4);
+        let open = |order: &[usize]| {
+            let mut b = header.to_vec();
+            order.iter().for_each(|i| b.extend_from_slice(chunks[*i]));
+            open_blob(&[1; 32], Vec::new(), &b)
+        };
+        assert!(open(&[0, 1, 2, 3]).is_ok());
+        for bad in [
+            &[1, 0, 2, 3][..],
+            &[0, 2, 3],
+            &[0, 0, 1, 2, 3],
+            &[0, 1, 2],
+            &[0],
+            &[3],
+            &[],
+        ] {
+            assert!(open(bad).is_err(), "{bad:?}");
+        }
+        for cut in [0, 1, HEADER_LEN, HEADER_LEN + 5, blob.len() - 1] {
+            assert!(open_blob(&[1; 32], Vec::new(), &blob[..cut]).is_err());
+        }
+        for i in [0, 1, HEADER_LEN, blob.len() - 1] {
+            let mut bad = blob.clone();
+            bad[i] ^= 1;
+            assert!(open_blob(&[1; 32], Vec::new(), &bad).is_err(), "byte {i}");
         }
     }
 

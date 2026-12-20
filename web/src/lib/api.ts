@@ -14,10 +14,13 @@ export class ApiError extends Error {
 /** The session is gone. */
 export const isUnauthorized = (e: unknown) => e instanceof ApiError && e.status === 401;
 
+/** It isn't there, or not any more. */
+export const isNotFound = (e: unknown) => e instanceof ApiError && e.status === 404;
+
 /** The vault is locked or not set up. */
 export const isLocked = (e: unknown) => e instanceof ApiError && e.status === 423;
 
-export async function api<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
+export async function api<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { accept: "application/json" };
   if (method !== "GET") headers["x-ironleaf-csrf"] = "1";
   if (body !== undefined) headers["content-type"] = "application/json";

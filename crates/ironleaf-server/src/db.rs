@@ -1,5 +1,7 @@
 //! SQLite: connection setup, migrations, the server key check, and the queries
-//! for users, sessions and vaults.
+//! for users, sessions and vaults. Those for secrets are in [`secrets`].
+
+pub mod secrets;
 
 use std::path::Path;
 use std::time::Duration;
@@ -17,6 +19,7 @@ use crate::sql_limit;
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_sign_in_and_vault.sql")),
+    (3, include_str!("../migrations/0003_secrets.sql")),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -506,9 +509,11 @@ pub async fn remove_unlocker(db: &SqlitePool, user_id: i64, what: Removing<'_>) 
     Ok(Removal::Removed)
 }
 
-/// Erases the user's vault and everything its key protects.
-pub async fn reset_vault(db: &SqlitePool, user_id: i64) -> Sql<()> {
+/// Erases the user's vault and everything its key protects. Returns the files of
+/// the blobs that went with it, for the caller to delete.
+pub async fn reset_vault(db: &SqlitePool, user_id: i64) -> Sql<Vec<String>> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let files = secrets::delete_all(&mut tx, user_id).await?;
     for sql in [
         "DELETE FROM unlockers WHERE user_id = ?",
         "DELETE FROM passkeys WHERE user_id = ?",
@@ -518,7 +523,7 @@ pub async fn reset_vault(db: &SqlitePool, user_id: i64) -> Sql<()> {
     }
     tx.commit().await?;
     empty_wal(db).await;
-    Ok(())
+    Ok(files)
 }
 
 #[derive(Debug, Clone, FromRow)]

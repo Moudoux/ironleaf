@@ -127,6 +127,7 @@
   a[href],
   summary,
   label:has(> [role="switch"]),
+  label:has(> input:is([type="radio"], [type="checkbox"]):not(:disabled)),
   [role="button"]:not([aria-disabled="true"]),
   [role="option"],
   [role="switch"]:not(:disabled),

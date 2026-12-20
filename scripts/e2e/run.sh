@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Runs a browser script against a fresh server in dev mode, with the built web app:
+#   scripts/e2e/run.sh scripts/e2e/link-sign-in.mjs
+# Needs Chrome, `just web-build` and `cargo build`. Everything it makes goes to the gitignored
+# scratch/. Chrome is started here, as the sandboxed node can't.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+mkdir -p scratch
+dir=$(mktemp -d "$PWD/scratch/e2e.XXXXXX")
+# The scripts have the same ones, in cdp.mjs.
+APP_URL=http://localhost:8099 PROVIDER_PORT=8098 CHROME_PORT=9333
+pids=()
+cleanup() {
+  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  rm -rf "$dir"
+}
+trap cleanup EXIT
+
+# The repo's target directory may be configured elsewhere.
+server=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/ironleaf-server
+"$server" gen-key "$dir/master.key"
+IRONLEAF_DEV=1 IRONLEAF_LISTEN=127.0.0.1:8099 IRONLEAF_PUBLIC_URL=$APP_URL IRONLEAF_DATA_DIR=$dir \
+  IRONLEAF_WEB_DIR=web/dist IRONLEAF_OIDC_ISSUER=http://localhost:$PROVIDER_PORT \
+  IRONLEAF_OIDC_CLIENT_ID=ironleaf "$server" serve >"$dir/server.log" 2>&1 &
+pids+=($!)
+google-chrome-stable --headless=new --remote-debugging-port=$CHROME_PORT --user-data-dir="$dir/chrome" \
+  --no-first-run --disable-gpu about:blank >"$dir/chrome.log" 2>&1 &
+pids+=($!)
+for url in "$APP_URL/healthz" "http://127.0.0.1:$CHROME_PORT/json/version"; do
+  curl -fsS --retry 40 --retry-delay 0 --retry-max-time 20 --retry-all-errors -o /dev/null "$url" 2>/dev/null ||
+    {
+      echo "$url doesn't answer" >&2
+      tail -n 20 "$dir"/*.log >&2
+      exit 1
+    }
+done
+
+node "$@" || {
+  status=$?
+  tail -n 20 "$dir/server.log" >&2
+  exit "$status"
+}

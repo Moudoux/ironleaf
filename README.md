@@ -1,9 +1,26 @@
 # Ironleaf
 
-Share secrets, text and files, that destroy themselves. Self-hosted, for a home server.
+Share secrets that destroy themselves. Self-hosted, for a home server.
 
-**Under construction.** You can sign in and set up your vault, but not share anything yet. The design and the
-order it is built in are in [docs/PLAN.md](docs/PLAN.md).
+**Under construction.** You can share text: by link, with people who have an account or with chosen ones, for 5
+minutes to 30 days, with a password and a view limit if you like. Files, a log of who viewed what, and
+notifications come next. The design and the order it is built in are in [docs/PLAN.md](docs/PLAN.md).
+
+## What it protects, and what it doesn't
+
+Each user has a vault, whose key is only in the server's memory while the vault is unlocked. Without it, the disk,
+the server key and the link together can't open a secret. So **links work only while their owner's vault is
+unlocked**: after every restart or update, each owner has to unlock again.
+
+- **This is not end-to-end encryption.** The server decrypts secrets to show them, so someone who controls the
+  running server can read those of every unlocked user.
+- A recipient can keep a copy of what they were shown.
+- Destroying a secret deletes its keys and contents, but an SSD can keep old blocks for a while. Reading those also
+  takes unlocking the owner's vault.
+
+Readable on the disk without any key: who owns a secret, when it was created, published, expires and was destroyed,
+how often it was viewed and may be, who may view it, whether it has a password, and its size. Also the names and
+emails of everyone who has signed in, which every user can see when choosing who may view a secret.
 
 ## Configuration
 
@@ -11,7 +28,7 @@ order it is built in are in [docs/PLAN.md](docs/PLAN.md).
 |---|---|---|
 | `IRONLEAF_PUBLIC_URL` | required | The exact `https://` address opened in the browser. `http://` works only for localhost. A name, not an IP address, as passkeys need one |
 | `IRONLEAF_MASTER_KEY_FILE` | `<data dir>/master.key` | The server key. Must not be readable by group or others |
-| `IRONLEAF_DATA_DIR` | `/data` | Where the database is kept |
+| `IRONLEAF_DATA_DIR` | `/data` | Where the database and the encrypted contents are kept |
 | `IRONLEAF_LISTEN` | `0.0.0.0:8080` | Address and port to listen on |
 | `IRONLEAF_WEB_DIR` | `/app/web` | The built web app |
 | `IRONLEAF_OIDC_ISSUER` | required | The OpenID Connect provider people sign in with, such as Pocket ID |
@@ -32,6 +49,7 @@ Needs Rust, pnpm, `just` and `watchexec`.
 
 - `just dev` runs the server and the web app with live reload. Open `http://localhost:5173`.
 - `just check` runs what CI runs.
+- `just e2e` tests signing in through a link in a real browser. Needs Chrome.
 - `just audit` checks dependencies for known problems.
 
 ## Licence

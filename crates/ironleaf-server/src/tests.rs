@@ -11,6 +11,7 @@ use tower::ServiceExt;
 
 use crate::auth::CSRF_HEADER;
 use crate::auth::oidc::tests::{Fake, TestKey, claims, live, serve};
+use crate::blobs::Blobs;
 use crate::config::Config;
 use crate::crypto::MasterKey;
 use crate::throttle::{Limit, RateLimiter};
@@ -32,7 +33,7 @@ pub async fn harness() -> Harness {
     harness_with(|_| ()).await
 }
 
-async fn harness_with(change: impl FnOnce(&mut AppState)) -> Harness {
+pub async fn harness_with(change: impl FnOnce(&mut AppState)) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let cfg = Config {
         listen: "127.0.0.1:0".parse().unwrap(),
@@ -51,6 +52,9 @@ async fn harness_with(change: impl FnOnce(&mut AppState)) -> Harness {
         vaults: Arc::new(Vaults::new(&cfg).unwrap()),
         oidc: None,
         sign_ins: Arc::new(RateLimiter::new(crate::throttle::SIGN_IN_LIMIT, 100)),
+        link_requests: Arc::new(RateLimiter::new(crate::throttle::LINK_LIMIT, 100)),
+        link_passwords: Arc::default(),
+        blobs: Blobs::open(cfg.data_dir.join("blobs")).unwrap(),
         cfg: Arc::new(cfg),
     };
     change(&mut state);
@@ -62,7 +66,7 @@ async fn harness_with(change: impl FnOnce(&mut AppState)) -> Harness {
 }
 
 /// One request, with only the headers given.
-async fn send(
+pub async fn send(
     h: &Harness,
     method: &str,
     uri: &str,
@@ -80,7 +84,7 @@ async fn send(
         .await
         .unwrap();
     let (parts, body) = resp.into_parts();
-    let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+    let body = axum::body::to_bytes(body, 1 << 23).await.unwrap();
     (parts.status, parts.headers, body.to_vec())
 }
 
@@ -92,13 +96,23 @@ pub async fn call(h: &Harness, method: &str, uri: &str, cookie: &str) -> (Status
 }
 
 pub async fn post_json(h: &Harness, uri: &str, cookie: &str, body: Value) -> (StatusCode, Value) {
+    send_json(h, "POST", uri, cookie, body).await
+}
+
+pub async fn send_json(
+    h: &Harness,
+    method: &str,
+    uri: &str,
+    cookie: &str,
+    body: Value,
+) -> (StatusCode, Value) {
     let headers = [
         ("cookie", cookie),
         (CSRF_HEADER, "1"),
         ("content-type", "application/json"),
     ];
     let body = Body::from(body.to_string());
-    let (s, _, b) = send(h, "POST", uri, &headers, body).await;
+    let (s, _, b) = send(h, method, uri, &headers, body).await;
     (s, serde_json::from_slice(&b).unwrap_or_default())
 }
 
@@ -167,6 +181,9 @@ async fn the_api_needs_a_session() {
             ("GET", "/api/me"),
             ("GET", "/api/vault"),
             ("GET", "/api/sessions"),
+            ("GET", "/api/secrets"),
+            ("POST", "/api/secrets/1/open"),
+            ("GET", "/api/people"),
             ("POST", "/api/vault/lock"),
             ("POST", "/auth/logout"),
         ] {

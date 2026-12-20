@@ -2,11 +2,13 @@
 //! docs/PLAN.md.
 
 mod auth;
+mod blobs;
 mod config;
 mod crypto;
 mod db;
 mod error;
 mod http;
+mod secrets;
 mod sql_limit;
 #[cfg(test)]
 mod tests;
@@ -20,8 +22,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::auth::oidc::Oidc;
+use crate::blobs::Blobs;
 use crate::config::{Config, OidcConfig};
 use crate::crypto::MasterKey;
+use crate::secrets::LinkPasswords;
 use crate::throttle::RateLimiter;
 use crate::vault::Vaults;
 
@@ -46,6 +50,9 @@ pub struct AppState {
     /// `None` only in dev mode.
     pub oidc: Option<Arc<Oidc>>,
     pub sign_ins: Arc<RateLimiter>,
+    pub link_requests: Arc<RateLimiter>,
+    pub link_passwords: Arc<LinkPasswords>,
+    pub blobs: Blobs,
 }
 
 fn main() -> ExitCode {
@@ -142,8 +149,20 @@ async fn serve() -> Result {
             throttle::SIGN_IN_LIMIT,
             throttle::MAX_CLIENTS,
         )),
+        link_requests: Arc::new(RateLimiter::new(
+            throttle::LINK_LIMIT,
+            throttle::MAX_CLIENTS,
+        )),
+        link_passwords: Arc::default(),
+        blobs: Blobs::open(cfg.data_dir.join("blobs"))?,
         cfg: cfg.clone(),
     };
+    // What ended while the server was down goes before anyone can ask for it,
+    // and so do all drafts: whoever was writing them has lost them.
+    secrets::sweep(&state, 0)
+        .await
+        .map_err(|e| format!("sweeping secrets: {e:?}"))?;
+    tokio::spawn(secrets::sweep_forever(state.clone()));
     tokio::spawn(clean_up_hourly(state.clone()));
     let listener = tokio::net::TcpListener::bind(cfg.listen)
         .await
@@ -154,7 +173,7 @@ async fn serve() -> Result {
         public_url = cfg.public_url,
         "ironleaf is running"
     );
-    // The peer address is for throttling sign-ins.
+    // The peer address is for throttling sign-ins and links.
     let app = http::app(state).into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app)
         .with_graceful_shutdown(stop_signal())
@@ -201,6 +220,7 @@ async fn clean_up_hourly(st: AppState) {
             tracing::warn!(error = %e, "cleanup failed");
         }
         st.sign_ins.sweep(Instant::now());
+        st.link_requests.sweep(Instant::now());
         tokio::time::sleep(Duration::from_secs(3600)).await;
     }
 }

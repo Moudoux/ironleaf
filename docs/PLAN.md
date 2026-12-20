@@ -1,6 +1,6 @@
 # Ironleaf: plan
 
-Status: **agreed 2026-12-20**, milestones 1 and 2 built. This file is the source of truth for the design;
+Status: **agreed 2026-12-20**, milestones 1 to 3 built. This file is the source of truth for the design;
 update it when a decision changes.
 
 Ironleaf is a small web app for sharing secrets (text and files) that destroy themselves. It runs
@@ -98,6 +98,7 @@ choice.
 - **Files are sealed in 64 KiB chunks** with the STREAM construction: the chunk number and a
   last-chunk marker are part of each nonce, so chunks can't be reordered, dropped or cut short.
   Files stream through without being held in memory.
+- **Text uses the same chunks**, so text and files share one format (agreed 2026-12-20).
 - STREAM is RustCrypto's `aead-stream` (agreed 2026-12-20): `EncryptorBE32` and `DecryptorBE32`
   with a 19-byte nonce prefix. Checked in the source of 0.6.0: it depends only on `aead` 0.6, which
   `chacha20poly1305` 0.11 already uses, so it adds one crate.
@@ -115,19 +116,22 @@ A link is `https://ironleaf.devops.lan/s#<token>`, with 32 random bytes as the t
 - The database holds the token's SHA-256 and looks secrets up by it. A wrong link, an expired
   secret and a destroyed one all give the same "not found".
 - **Sign-in would lose the fragment.** The page first moves the token into `sessionStorage` and
-  clears it from the address bar, then reads it back after Pocket ID returns to `/s`.
+  clears it from the address bar, then reads it back after Pocket ID returns to `/s`. A sign-in that
+  fails returns to `/`; if it began at a link, the page goes back to `/s` and explains it there.
 
 What a visitor goes through:
 
 1. **Open.** The page sends the token and learns what is needed: sign-in, a password, or waiting
-   for the owner. It shows when the secret expires, and warns if this would be the last view.
+   for the owner. It shows when the secret expires, and warns if this would be the last view. Someone
+   who still has to sign in, or isn't one of the chosen people, learns nothing more than that.
    Nothing is counted, so link previews and reloads are harmless.
 2. **Owner locked.** The page says "This secret is locked right now. Ask the person who sent it to
    unlock Ironleaf", and checks again every 30 seconds while it's visible.
 3. **Reveal**, a deliberate click. The server checks, in order: the secret is live, the visitor
    may view it, the vault is unlocked, the password is right. It decrypts the text, then counts
    the view in a `BEGIN IMMEDIATE` transaction that checks expiry and views left again, and
-   only then answers.
+   only then answers. Counting holds the owner's transition lock and checks the vault once more, so
+   a lock either refuses the reveal, without using a view, or waits for it.
 4. **Download.** A reveal also sets a 15-minute download grant: an `HttpOnly` cookie limited to
    that view's path. Files can be fetched, and retried, without using another view.
 
@@ -136,19 +140,23 @@ Other rules:
 - **Who can view:** anyone with the link, anyone signed in, or chosen people. Chosen people can
   only be picked from those who have signed in to Ironleaf before, and are stored by user ID,
   never by email.
+- **Every user sees the name and email of everyone who has signed in** when choosing people, so that
+  two people with one name can be told apart.
+- The owner counts as one of the chosen people. Through the link, their view counts like any other,
+  and the page says so.
 - The owner can open their own secret from the dashboard. It's logged but doesn't count as a view.
 - Text is shown as plain text with a copy button, with nothing rendered or turned into links.
 - Files are always sent as `application/octet-stream` attachments with `nosniff`.
 
 **Password guesses** are counted per secret before the check runs: 5 free, then one every 30
 seconds. They never destroy the secret, or anyone with the link could do that on purpose. Link
-passwords use a smaller Argon2id setting (19 MiB, 2 passes) and their own queue of one, so
+passwords have at least 8 characters and use a smaller Argon2id setting (19 MiB, 2 passes) and their own queue of one, so
 guessing can't hold up someone unlocking their vault.
 
 ## 7. Creating a secret
 
-Options: private label, text, files, lifetime (1 hour, 1 day, 7 days, 30 days or custom), who can
-view, password, view limit (1 to 1000).
+Options: private label, text, files, lifetime (1 hour, 1 day, 7 days, 30 days or custom, from 5
+minutes), who can view, password, view limit (1 to 1000, or none).
 
 1. `POST /api/secrets` with the options, text and the files' names and sizes. This makes a draft
    and reserves its space against the quota, in one transaction.
@@ -170,7 +178,7 @@ Drafts that aren't published within an hour are deleted, as are all drafts at st
 The Pi had 433 GB free on 2026-12-20. The size limits are environment variables.
 
 After publishing, an owner can revoke a secret, shorten its life or lower its view limit. They
-can't extend or loosen anything.
+can't extend or loosen anything, which a database trigger enforces too.
 
 ## 8. Destruction
 
@@ -179,11 +187,14 @@ A secret is destroyed by time, its last view, its owner, or a vault reset.
 - **Destroying** clears the sealed CEK, link token and its hash, password verifier and file names,
   deletes the blobs, and records the reason. SQLite runs with `secure_delete`, and the WAL is
   truncated afterwards.
-- **Last view:** no more reveals are possible, but the files stay until that view's grant ends, so
-  its downloads can finish. A running download gets at most one hour.
+- **Last view:** a secret with only text is destroyed in the transaction that counts it. With files,
+  no more reveals are possible, but the files stay until that view's grant ends, so its downloads can
+  finish. A running download gets at most one hour.
 - **Time and revoking** destroy at once and cut off any downloads.
 - **At startup** the server destroys everything expired or on its last view, and deletes blobs
   that no live secret owns.
+- The sweeper runs every minute. It also empties the WAL, deletes blobs that no row names, and removes
+  what is left of a secret 90 days after it was destroyed.
 - If a blob can't be deleted, the key is cleared anyway and the sweeper tries again.
 
 ## 9. Audit log
@@ -297,7 +308,9 @@ unlock, settings. The viewer page must work well on a phone, where most links wi
    placeholder page, image and CI. It idles at about 12 MB in a debug build.
 2. **Sign-in and vault: built 2026-12-20**, with the setup and unlock screens, and settings for the
    ways to unlock and the signed-in devices. Not yet tried against the real Pocket ID.
-3. **Text secrets:** create, view, expiry, view limits, passwords, revoking.
+3. **Text secrets: built 2026-12-20.** Create, view, expiry, view limits, passwords and revoking, with
+   the list, details and viewer screens. The quotas in section 7 come with files; until then the 200
+   live secrets of at most 1 MiB bound what a user can store.
 4. **Files:** streaming upload and download, grants, quotas.
 5. **Audit log**, including events while locked.
 6. **Switchboard.**
@@ -314,7 +327,8 @@ Tests that matter most, each shown to fail without the protection it tests:
 - A known marker in the text, file, file name, label and password appears nowhere in `data/`, in
   memory-backed or temporary files, or in the logs.
 - Files with chunks swapped, dropped or cut short are refused.
-- The link survives a full sign-in through a mock provider, in a real browser.
+- The link survives a full sign-in through a mock provider, in a real browser (`just e2e`, which
+  needs Chrome and so isn't part of CI).
 
 ### Hand-off for system-config
 
@@ -345,7 +359,9 @@ Nothing is deployed from this project. The changes to make there:
 
 ## 16. Settled questions
 
-Both on 2026-12-20:
+All on 2026-12-20:
 
 1. `aead-stream` may be added for sealing files in chunks.
 2. Links go offline after every restart or update until their owner unlocks.
+3. Text is sealed in chunks like files, from the start.
+4. The list for choosing people shows names and emails.
