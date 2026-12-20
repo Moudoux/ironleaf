@@ -6,18 +6,19 @@ import { Link } from "wouter";
 
 import { ErrorNote, Loading } from "@/components/Frame";
 import { Leaf } from "@/components/Leaf";
-import { CopyButton, LifetimePicker, SecretText } from "@/components/SecretParts";
+import { CopyButton, DownloadLink, FileList, LifetimePicker, SecretText } from "@/components/SecretParts";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogActions } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { isNotFound } from "@/lib/api";
 import { type Lifetime, lifetimeSeconds } from "@/lib/lifetime";
 import {
+  endText,
+  isClosing,
   isLive,
   leafColour,
   openOwn,
   personName,
-  reasonText,
   revoke,
   tighten,
   timeLeft,
@@ -27,7 +28,7 @@ import {
   viewsText,
 } from "@/lib/secrets";
 import type { SecretDetails } from "@/lib/types";
-import { ago, cn, count, duration, when } from "@/lib/utils";
+import { cn, count, duration, fileSize, when } from "@/lib/utils";
 
 export function SecretPage({ id }: { id: number }) {
   const secret = useSecret(id);
@@ -58,6 +59,7 @@ function Back() {
 function Details({ s }: { s: SecretDetails }) {
   const now = useNow();
   const live = isLive(s, now);
+  const closing = isClosing(s, now);
   const [dialog, setDialog] = useState<"life" | "limit" | "revoke" | null>(null);
   const close = () => setDialog(null);
   // One that has a single view left, or less than a minute, can't be tightened any further.
@@ -74,7 +76,9 @@ function Details({ s }: { s: SecretDetails }) {
             <p className="text-muted-foreground text-sm">
               {live
                 ? `${timeLeft(s, now)}, ${viewsText(s)}`
-                : `${reasonText(s)} ${ago(s.destroyed_at ?? s.expires_at)}. Its contents and link are gone.`}
+                : closing
+                  ? "Viewed for the last time. The link is dead, and its files go once that viewer has had time to download them."
+                  : `${endText(s, now)}. Its contents and link are gone.`}
             </p>
           </div>
         </div>
@@ -93,7 +97,7 @@ function Details({ s }: { s: SecretDetails }) {
         </section>
       )}
 
-      {live && <Contents id={s.id} />}
+      {live && <Contents s={s} />}
 
       <dl className="bg-card divide-y rounded-xl border text-sm">
         <Fact name="Who can view it">
@@ -112,13 +116,20 @@ function Details({ s }: { s: SecretDetails }) {
         </Fact>
         <Fact name="Password">{s.has_password ? "Yes" : "No"}</Fact>
         <Fact name="Views">{s.view_limit === null ? `${s.views}, no limit` : `${s.views} of ${s.view_limit}`}</Fact>
+        {s.files > 0 && <Fact name="Files">{`${s.files}, ${fileSize(s.size)} in all`}</Fact>}
         <Fact name="Shared">{when(s.published_at)}</Fact>
-        {live ? (
+        {live || closing ? (
           <Fact name="Expires">{when(s.expires_at)}</Fact>
         ) : (
           <Fact name="Destroyed">{when(s.destroyed_at ?? s.expires_at)}</Fact>
         )}
       </dl>
+
+      {closing && (
+        <Button variant="destructive" size="sm" onClick={() => setDialog("revoke")}>
+          <Flame /> Destroy it now
+        </Button>
+      )}
 
       {live && (
         <section aria-labelledby="change" className="space-y-3">
@@ -161,10 +172,14 @@ function Details({ s }: { s: SecretDetails }) {
         <LowerLimit s={s} onDone={close} />
       </Dialog>
       <Dialog
-        open={live && dialog === "revoke"}
+        open={(live || closing) && dialog === "revoke"}
         onOpenChange={(open) => !open && close()}
         title="Destroy it now?"
-        description="Its contents are erased and the link stops working for good. Whoever has viewed it may have kept a copy."
+        description={
+          closing
+            ? "Its files are erased, and a download that's still running is cut off."
+            : "Its contents are erased and the link stops working for good. Whoever has viewed it may have kept a copy."
+        }
       >
         <Revoke id={s.id} onDone={close} />
       </Dialog>
@@ -182,12 +197,31 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
 }
 
 /** The owner's own look, which isn't a view. */
-function Contents({ id }: { id: number }) {
+function Contents({ s }: { s: SecretDetails }) {
+  const files = s.contents;
+  const hasText = s.size > files.reduce((sum, f) => sum + f.size, 0);
+  return (
+    <section aria-label="Contents" className="space-y-4">
+      {hasText && <Text id={s.id} />}
+      {files.length > 0 && (
+        <div className="space-y-2">
+          <FileList
+            files={files}
+            action={(f, n) => <DownloadLink href={`/api/secrets/${s.id}/files/${n}`} name={f.name} />}
+          />
+          <p className="text-muted-foreground text-[13px]">Downloading them here doesn't count as a view.</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Text({ id }: { id: number }) {
   const [text, setText] = useState<string | null>(null);
-  const open = useSecretAction<{ text: string }>((r) => setText(r.text));
+  const open = useSecretAction<{ text: string | null }>((r) => setText(r.text));
   if (text !== null)
     return (
-      <section aria-label="Contents" className="space-y-3">
+      <div className="space-y-3">
         <SecretText text={text} />
         <div className="flex flex-wrap items-center gap-2">
           <CopyButton text={text} />
@@ -202,18 +236,18 @@ function Contents({ id }: { id: number }) {
             <EyeOff /> Hide
           </Button>
         </div>
-      </section>
+      </div>
     );
   return (
-    <section aria-label="Contents" className="space-y-3">
+    <div className="space-y-3">
       <ErrorNote error={open.error} />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Button variant="outline" size="sm" disabled={open.isPending} onClick={() => open.mutate(() => openOwn(id))}>
-          <Eye /> Show what's in it
+          <Eye /> Show the text
         </Button>
         <span className="text-muted-foreground text-[13px]">Doesn't count as a view.</span>
       </div>
-    </section>
+    </div>
   );
 }
 

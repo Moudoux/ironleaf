@@ -12,6 +12,20 @@ const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
 /** "3 views" */
 export const count = plural;
 
+/** "34 MB", in units of 1024 like the server's limits. */
+export function fileSize(bytes: number): string {
+  if (bytes < 1024) return plural(bytes, "byte");
+  let n = bytes / 1024;
+  let unit = "KB";
+  for (const next of ["MB", "GB"]) {
+    // What would round to 1024 is one of the next.
+    if (n < 1023.5) break;
+    n /= 1024;
+    unit = next;
+  }
+  return `${n < 10 ? Math.round(n * 10) / 10 : Math.round(n)} ${unit}`;
+}
+
 /** "5 minutes", "23 hours", "12 days": rounded down, so it never promises too much. */
 export function duration(seconds: number): string {
   if (seconds < 60) return "less than a minute";

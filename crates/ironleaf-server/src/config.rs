@@ -48,6 +48,12 @@ pub struct Config {
     pub oidc: Option<OidcConfig>,
     /// Reverse proxies whose `X-Forwarded-For` is believed.
     pub trusted_proxies: TrustedProxies,
+    /// The most one secret may hold, in bytes.
+    pub max_secret: u64,
+    /// The most one user may store, drafts included, in bytes.
+    pub max_user: u64,
+    /// Disk space that new secrets must leave free, in bytes.
+    pub min_free: u64,
     /// Adds `/auth/dev-login`. Refused unless the public URL is on localhost.
     pub dev: bool,
 }
@@ -68,7 +74,14 @@ const ISSUER: &str = "IRONLEAF_OIDC_ISSUER";
 const CLIENT_ID: &str = "IRONLEAF_OIDC_CLIENT_ID";
 const CLIENT_SECRET_FILE: &str = "IRONLEAF_OIDC_CLIENT_SECRET_FILE";
 const TRUSTED_PROXIES: &str = "IRONLEAF_TRUSTED_PROXIES";
+const MAX_SECRET: &str = "IRONLEAF_MAX_SECRET_MB";
+const MAX_USER: &str = "IRONLEAF_MAX_USER_MB";
+const MIN_FREE: &str = "IRONLEAF_MIN_FREE_GB";
 const DEV: &str = "IRONLEAF_DEV";
+
+/// Units of 1024, as nginx counts in `client_max_body_size`.
+pub const MB: u64 = 1024 * 1024;
+const GB: u64 = 1024 * MB;
 
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
@@ -106,7 +119,16 @@ impl Config {
                 ca_file: var("IRONLEAF_OIDC_CA_FILE").map(PathBuf::from),
             }),
         };
+        let max_secret = parse_size(MAX_SECRET, var(MAX_SECRET), 100, 1, MB)?;
+        let max_user = parse_size(MAX_USER, var(MAX_USER), 1024, 1, MB)?;
+        if max_user < max_secret {
+            let why = format!("must be at least {MAX_SECRET}");
+            return Err(ConfigError::Invalid(MAX_USER, why));
+        }
         Ok(Self {
+            max_secret,
+            max_user,
+            min_free: parse_size(MIN_FREE, var(MIN_FREE), 20, 0, GB)?,
             listen: parse_listen(var(LISTEN))?,
             public_url,
             oidc,
@@ -130,6 +152,27 @@ impl Config {
     pub fn https(&self) -> bool {
         self.public_url.starts_with("https://")
     }
+}
+
+/// A whole number of `unit` bytes, at least `min` of them, as bytes.
+fn parse_size(
+    name: &'static str,
+    value: Option<String>,
+    default: u64,
+    min: u64,
+    unit: u64,
+) -> Result<u64, ConfigError> {
+    /// Far past any disk, and far from overflowing once in bytes.
+    const MAX: u64 = 1_000_000;
+    let n = match value {
+        None => Some(default),
+        Some(v) => v.trim().parse().ok(),
+    };
+    n.filter(|n| (min..=MAX).contains(n))
+        .map(|n| n * unit)
+        .ok_or_else(|| {
+            ConfigError::Invalid(name, format!("expected a whole number from {min} to {MAX}"))
+        })
 }
 
 /// https, or http on this machine for a test provider.
@@ -298,6 +341,28 @@ mod tests {
         assert_eq!(c.db_path(), PathBuf::from("/data/ironleaf.db"));
         assert_eq!(c.master_key_file, PathBuf::from("/data/master.key"));
         assert_eq!(c.web_dir, PathBuf::from("/app/web"));
+        assert_eq!(c.max_secret, 104_857_600);
+        assert_eq!(c.max_user, 1_073_741_824);
+        assert_eq!(c.min_free, 21_474_836_480);
+    }
+
+    #[test]
+    fn sizes_are_whole_numbers_that_fit_together() {
+        let sizes = [(MAX_SECRET, "5"), (MAX_USER, " 5 "), (MIN_FREE, "0")];
+        let c = config(&[&[URL], &sizes[..]].concat()).unwrap();
+        assert_eq!((c.max_secret, c.max_user, c.min_free), (5 * MB, 5 * MB, 0));
+        for (name, bad) in [
+            (MAX_SECRET, "0"),
+            (MAX_SECRET, "100MB"),
+            (MAX_SECRET, "1025"),
+            (MAX_USER, "99"),
+            (MAX_USER, "-1"),
+            (MIN_FREE, "1.5"),
+            (MIN_FREE, "18446744073709551615"),
+        ] {
+            let e = config(&[URL, (name, bad)]).unwrap_err();
+            assert!(matches!(e, ConfigError::Invalid(..)), "{name}={bad}: {e}");
+        }
     }
 
     #[test]

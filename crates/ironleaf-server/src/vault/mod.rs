@@ -18,7 +18,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -107,6 +107,14 @@ impl Vaults {
 
     pub fn get(&self, user_id: i64) -> Option<Arc<UserKey>> {
         self.unlocked.read().unwrap().get(&user_id).cloned()
+    }
+
+    /// Whether `key` is still the one in use. False once the vault was locked,
+    /// even if it's open again since.
+    pub fn still(&self, user_id: i64, key: &Weak<UserKey>) -> bool {
+        let map = self.unlocked.read().unwrap();
+        map.get(&user_id)
+            .is_some_and(|k| std::ptr::eq(Arc::as_ptr(k), key.as_ptr()))
     }
 
     /// The caller checked under the transition lock that the key belongs to the
@@ -225,10 +233,12 @@ pub async fn require(st: &AppState, user_id: i64) -> AppResult<Arc<UserKey>> {
     }
 }
 
-/// Forget the user's key.
+/// Forget the user's key. Downloads of their files stop too: those under way ask
+/// for the key at every chunk.
 pub async fn lock(st: &AppState, user_id: i64) {
     let held = st.vaults.transition(user_id).await;
     st.vaults.close(user_id, &held);
+    st.grants.end_owner(user_id);
 }
 
 /// Lock the user and erase their vault. The transition lock is held
@@ -240,6 +250,7 @@ async fn reset(st: &AppState, user_id: i64) -> AppResult<()> {
     let task = tokio::spawn(async move {
         let held = st.vaults.transition(user_id).await;
         st.vaults.close(user_id, &held);
+        st.grants.end_owner(user_id);
         let files = db::reset_vault(&st.db, user_id).await?;
         st.blobs.remove(files).await;
         st.vaults.attempts.clear(user_id);

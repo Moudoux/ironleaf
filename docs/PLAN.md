@@ -1,6 +1,6 @@
 # Ironleaf: plan
 
-Status: **agreed 2026-12-20**, milestones 1 to 3 built. This file is the source of truth for the design;
+Status: **agreed 2026-12-20**, milestones 1 to 4 built. This file is the source of truth for the design;
 update it when a decision changes.
 
 Ironleaf is a small web app for sharing secrets (text and files) that destroy themselves. It runs
@@ -84,7 +84,7 @@ choice.
 |---|---|
 | The secret's content key (CEK, 32 random bytes) | Owner's DEK |
 | Text and files | CEK, through a separate HKDF key per blob |
-| File names and types | CEK |
+| File names and types | CEK, through a separate HKDF key per file |
 | Label (the owner's private name for the secret) | Owner's DEK |
 | Link token, so the owner can copy the link again | Owner's DEK |
 | Password verifier (Argon2id) | Owner's DEK |
@@ -132,8 +132,11 @@ What a visitor goes through:
    the view in a `BEGIN IMMEDIATE` transaction that checks expiry and views left again, and
    only then answers. Counting holds the owner's transition lock and checks the vault once more, so
    a lock either refuses the reveal, without using a view, or waits for it.
-4. **Download.** A reveal also sets a 15-minute download grant: an `HttpOnly` cookie limited to
-   that view's path. Files can be fetched, and retried, without using another view.
+4. **Download.** Revealing a secret with files also makes a 15-minute download grant: an `HttpOnly`
+   cookie limited to that view's path, `/api/link/views/{view}`. Files can be fetched, and retried,
+   without using another view. Grants are only in memory.
+   A download asks at every chunk whether the vault is still open and the secret still there. One that
+   is cut off breaks the connection, so it never passes for a whole file.
 
 Other rules:
 
@@ -146,7 +149,10 @@ Other rules:
   and the page says so.
 - The owner can open their own secret from the dashboard. It's logged but doesn't count as a view.
 - Text is shown as plain text with a copy button, with nothing rendered or turned into links.
-- Files are always sent as `application/octet-stream` attachments with `nosniff`.
+- Files are always sent as `application/octet-stream` attachments with `nosniff`. Their names lose
+  control characters, slashes and marks that reverse text, which can disguise what a file is.
+- Before revealing, the page also says how many files there are and the size of everything.
+- A grant runs at most 20 downloads at once.
 
 **Password guesses** are counted per secret before the check runs: 5 free, then one every 30
 seconds. They never destroy the secret, or anyone with the link could do that on purpose. Link
@@ -155,13 +161,16 @@ guessing can't hold up someone unlocking their vault.
 
 ## 7. Creating a secret
 
+A secret holds text, files or both (agreed 2026-12-20).
+
 Options: private label, text, files, lifetime (1 hour, 1 day, 7 days, 30 days or custom, from 5
 minutes), who can view, password, view limit (1 to 1000, or none).
 
 1. `POST /api/secrets` with the options, text and the files' names and sizes. This makes a draft
    and reserves its space against the quota, in one transaction.
-2. `PUT /api/secrets/{id}/files/{n}` with each file as the raw body. It is sealed as it arrives,
-   and refused if it's longer than declared.
+2. `PUT /api/secrets/{id}/files/{n}`, counted from 0, with each file as the raw body. It is sealed as it
+   arrives, and refused if it isn't as long as declared. Nothing of it stays if it ends early: if it's
+   cancelled, sends nothing for a minute, or the vault is locked or reset meanwhile.
 3. `POST /api/secrets/{id}/publish` starts the lifetime and returns the link.
 
 Drafts that aren't published within an hour are deleted, as are all drafts at startup.
@@ -175,7 +184,10 @@ Drafts that aren't published within an hour are deleted, as are all drafts at st
 | Live secrets per user | 200 |
 | Free disk space that must remain | 20 GB |
 
-The Pi had 433 GB free on 2026-12-20. The size limits are environment variables.
+The Pi had 433 GB free on 2026-12-20. The limits per secret, per user and for free space are environment
+variables, in units of 1024 (agreed 2026-12-20), as nginx counts. Drafts reserve their space in the
+transaction that makes them, against both the quota and the free space, so uploads at once can't pass
+either together. `GET /api/limits` tells the web app what fits.
 
 After publishing, an owner can revoke a secret, shorten its life or lower its view limit. They
 can't extend or loosen anything, which a database trigger enforces too.
@@ -188,8 +200,9 @@ A secret is destroyed by time, its last view, its owner, or a vault reset.
   deletes the blobs, and records the reason. SQLite runs with `secure_delete`, and the WAL is
   truncated afterwards.
 - **Last view:** a secret with only text is destroyed in the transaction that counts it. With files,
-  no more reveals are possible, but the files stay until that view's grant ends, so its downloads can
-  finish. A running download gets at most one hour.
+  the link is dead and the text deleted at once (`closing`), but the files stay until the grants end, so
+  downloads can finish. The sweeper then destroys it. A running download gets at most one hour, also if
+  whoever asked for it stops reading. Locking the vault ends the grants, and so the secret.
 - **Time and revoking** destroy at once and cut off any downloads.
 - **At startup** the server destroys everything expired or on its last view, and deletes blobs
   that no live secret owns.
@@ -270,7 +283,7 @@ Budget: under 30 MB idle, 150 MB peak, `mem_limit` 256 MB.
 | `vaults`, `unlockers`, `passkeys` | As in Ferrofluid |
 | `secrets` | Owner, state, token hash, sealed fields, access mode, view count and limit, times, size, reason for destruction |
 | `secret_viewers` | The chosen people for a secret |
-| `blobs` | One per text or file: random file name in `data/blobs/`, size, sealed name and type |
+| `blobs` | One per text or file: random file name in `data/blobs/`, size, whether it is all there, sealed name and type |
 | `events` | Secret, time, which key sealed it, sealed details |
 | `notify_settings` | Sealed Switchboard token and switches |
 | `meta` | Schema version, server key check |
@@ -309,9 +322,9 @@ unlock, settings. The viewer page must work well on a phone, where most links wi
 2. **Sign-in and vault: built 2026-12-20**, with the setup and unlock screens, and settings for the
    ways to unlock and the signed-in devices. Not yet tried against the real Pocket ID.
 3. **Text secrets: built 2026-12-20.** Create, view, expiry, view limits, passwords and revoking, with
-   the list, details and viewer screens. The quotas in section 7 come with files; until then the 200
-   live secrets of at most 1 MiB bound what a user can store.
-4. **Files:** streaming upload and download, grants, quotas.
+   the list, details and viewer screens.
+4. **Files: built 2026-12-20.** Streaming upload and download, grants, quotas and the free space limit,
+   on the screens for creating, details and viewing. Version 0.2.0.
 5. **Audit log**, including events while locked.
 6. **Switchboard.**
 7. **Polish:** leaf animations, phone layout, README, arm64 image, hand-off.
@@ -327,8 +340,10 @@ Tests that matter most, each shown to fail without the protection it tests:
 - A known marker in the text, file, file name, label and password appears nowhere in `data/`, in
   memory-backed or temporary files, or in the logs.
 - Files with chunks swapped, dropped or cut short are refused.
-- The link survives a full sign-in through a mock provider, in a real browser (`just e2e`, which
-  needs Chrome and so isn't part of CI).
+- Uploads at once can't pass the quota, and one that ends early leaves neither a row nor a file.
+- A grant opens only its own view's files, for 15 minutes, and a last view's files go when it ends.
+- The link survives a full sign-in through a mock provider, and files arrive whole, in a real browser
+  (`just e2e`, which needs Chrome and so isn't part of CI).
 
 ### Hand-off for system-config
 
@@ -365,3 +380,5 @@ All on 2026-12-20:
 2. Links go offline after every restart or update until their owner unlocks.
 3. Text is sealed in chunks like files, from the start.
 4. The list for choosing people shows names and emails.
+5. Sizes in the configuration count in units of 1024.
+6. A secret may hold files and no text.

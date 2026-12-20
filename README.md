@@ -2,9 +2,9 @@
 
 Share secrets that destroy themselves. Self-hosted, for a home server.
 
-**Under construction.** You can share text: by link, with people who have an account or with chosen ones, for 5
-minutes to 30 days, with a password and a view limit if you like. Files, a log of who viewed what, and
-notifications come next. The design and the order it is built in are in [docs/PLAN.md](docs/PLAN.md).
+**Under construction.** You can share text and files: by link, with people who have an account or with chosen ones,
+for 5 minutes to 30 days, with a password and a view limit if you like. A log of who viewed what, and
+notifications, come next. The design and the order it is built in are in [docs/PLAN.md](docs/PLAN.md).
 
 ## What it protects, and what it doesn't
 
@@ -15,11 +15,14 @@ unlocked**: after every restart or update, each owner has to unlock again.
 - **This is not end-to-end encryption.** The server decrypts secrets to show them, so someone who controls the
   running server can read those of every unlocked user.
 - A recipient can keep a copy of what they were shown.
+- Whoever reveals a secret has 15 minutes to start downloading its files, also after its last view. A download may
+  take an hour. Locking the vault or destroying the secret cuts it off.
 - Destroying a secret deletes its keys and contents, but an SSD can keep old blocks for a while. Reading those also
   takes unlocking the owner's vault.
 
 Readable on the disk without any key: who owns a secret, when it was created, published, expires and was destroyed,
-how often it was viewed and may be, who may view it, whether it has a password, and its size. Also the names and
+how often it was viewed and may be, who may view it, whether it has a password, and the
+number and sizes of its files. Also the names and
 emails of everyone who has signed in, which every user can see when choosing who may view a secret.
 
 ## Configuration
@@ -35,6 +38,9 @@ emails of everyone who has signed in, which every user can see when choosing who
 | `IRONLEAF_OIDC_CLIENT_ID` | required | The client made for Ironleaf there, with the callback `<public URL>/auth/callback` |
 | `IRONLEAF_OIDC_CLIENT_SECRET_FILE` | none | A file with the client's secret. Leave it out for a public client |
 | `IRONLEAF_OIDC_CA_FILE` | none | More root certificates (PEM) for the provider, such as a home network's CA |
+| `IRONLEAF_MAX_SECRET_MB` | `100` | The most one secret may hold, text and files together. All sizes are in units of 1024, as in nginx |
+| `IRONLEAF_MAX_USER_MB` | `1024` | The most one user may store |
+| `IRONLEAF_MIN_FREE_GB` | `20` | Disk space that must stay free: new secrets are refused below it |
 | `IRONLEAF_TRUSTED_PROXIES` | none | Addresses or networks of reverse proxies whose `X-Forwarded-For` is believed, separated by commas |
 | `IRONLEAF_DEV` | `0` | `1` adds a sign-in without a provider, for development. Refused unless the public URL is on localhost |
 | `RUST_LOG` | `info` | Log level |
@@ -43,13 +49,17 @@ Create the server key once with `ironleaf-server gen-key PATH`. The server refus
 a key other than the one its database was made with. [compose.yaml](compose.yaml) is an example
 deployment.
 
+A reverse proxy must allow bodies a little larger than `IRONLEAF_MAX_SECRET_MB`, and must not buffer them, or it
+writes files to its disk unencrypted. For nginx: `client_max_body_size 101m`, `proxy_request_buffering off` and
+`proxy_buffering off`.
+
 ## Development
 
 Needs Rust, pnpm, `just` and `watchexec`.
 
 - `just dev` runs the server and the web app with live reload. Open `http://localhost:5173`.
 - `just check` runs what CI runs.
-- `just e2e` tests signing in through a link in a real browser. Needs Chrome.
+- `just e2e` tests signing in through a link, and sending files, in a real browser. Needs Chrome.
 - `just audit` checks dependencies for known problems.
 
 ## Licence

@@ -40,7 +40,12 @@ export async function openPage({ width = 1280, height = 900, dark = false } = {}
   /** Every request's URL and headers, and every error a page reports. */
   const requests = [];
   const errors = [];
+  const downloads = new Map();
   handlers.push((m) => {
+    if (m.method === "Browser.downloadWillBegin")
+      downloads.set(m.params.guid, { name: m.params.suggestedFilename, state: "inProgress" });
+    if (m.method === "Browser.downloadProgress" && downloads.has(m.params.guid))
+      downloads.get(m.params.guid).state = m.params.state;
     if (m.sessionId !== sessionId) return;
     if (m.method === "Network.requestWillBeSent") requests.push(m.params.request);
     if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.exception?.description);
@@ -61,8 +66,8 @@ export async function openPage({ width = 1280, height = 900, dark = false } = {}
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? "evaluation failed");
     return r.result.value;
   };
-  const until = async (what, check) => {
-    for (let i = 0; i < 100; i++) {
+  const until = async (what, check, seconds = 5) => {
+    for (let i = 0; i < seconds * 20; i++) {
       // A page that is just being replaced can't be asked.
       const found = await check().catch(() => null);
       if (found) return found;
@@ -72,7 +77,7 @@ export async function openPage({ width = 1280, height = 900, dark = false } = {}
     throw new Error(`timed out waiting for ${what}. On screen:\n${on}`);
   };
   const text = () => run("document.body.innerText");
-  const see = (wanted) => until(`“${wanted}”`, async () => (await text()).includes(wanted));
+  const see = (wanted, seconds) => until(`“${wanted}”`, async () => (await text()).includes(wanted), seconds);
 
   // A control by its label, accessible name or text; `css:` for a selector.
   const find = (name) => `(() => {
@@ -134,6 +139,24 @@ export async function openPage({ width = 1280, height = 900, dark = false } = {}
     key: async (key, code) => {
       for (const t of ["keyDown", "keyUp"])
         await send("Input.dispatchKeyEvent", { type: t, key, code: key, windowsVirtualKeyCode: code });
+    },
+    /** Picks files for an `<input type=file>`, by selector and absolute paths. */
+    pick: async (selector, files) => {
+      const { root } = await send("DOM.getDocument");
+      const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector });
+      await send("DOM.setFileInputFiles", { nodeId, files });
+    },
+    /** Drags files in from outside and drops them at a point. */
+    drop: async (files, x, y) => {
+      const data = { items: [], files, dragOperationsMask: 1 };
+      for (const type of ["dragEnter", "dragOver", "drop"])
+        await send("Input.dispatchDragEvent", { type, x, y, data });
+    },
+    /** Saves downloads in `dir`, named by their IDs: `{ name, state }` by ID, as they go. */
+    saveDownloadsIn: async (dir) => {
+      const behavior = { behavior: "allowAndName", browserContextId, downloadPath: dir, eventsEnabled: true };
+      await call("Browser.setDownloadBehavior", behavior);
+      return downloads;
     },
     /** A signed-in user with a passphrase, through the API. Dev mode only. */
     signInAs: (user, passphrase) =>

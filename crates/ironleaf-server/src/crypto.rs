@@ -144,10 +144,20 @@ pub fn open_with(key: &[u8; 32], aad: &[u8], blob: &[u8]) -> Result<Plaintext, C
 /// Plaintext in each chunk of a blob but the last, which may hold less.
 pub const CHUNK: usize = 64 * 1024;
 const TAG_LEN: usize = 16;
-const SEALED_CHUNK: usize = CHUNK + TAG_LEN;
+pub const SEALED_CHUNK: usize = CHUNK + TAG_LEN;
 /// The 24-byte nonce without STREAM's chunk number (4) and last-chunk mark (1).
 const PREFIX_LEN: usize = NONCE_LEN - 5;
-const HEADER_LEN: usize = 1 + PREFIX_LEN;
+pub const HEADER_LEN: usize = 1 + PREFIX_LEN;
+
+/// How many chunks a blob of `size` bytes has: an empty one still has its last.
+pub fn chunks(size: u64) -> u64 {
+    size.div_ceil(CHUNK as u64).max(1)
+}
+
+/// How long a blob of `size` bytes is once sealed.
+pub fn sealed_len(size: u64) -> u64 {
+    HEADER_LEN as u64 + size + chunks(size) * TAG_LEN as u64
+}
 
 /// Seals a blob with the STREAM construction: the chunk number and whether it is
 /// the last are part of each nonce, so chunks can't be reordered, dropped or cut
@@ -498,6 +508,16 @@ pub fn blob_key(cek: &[u8], blob_id: i64) -> Zeroizing<[u8; 32]> {
     hkdf_key(cek, &[], &format!("ironleaf/blob/v1/{blob_id}"))
 }
 
+/// The key a file's name and type are sealed with, also its own.
+pub fn meta_key(cek: &[u8], blob_id: i64) -> Zeroizing<[u8; 32]> {
+    hkdf_key(cek, &[], &format!("ironleaf/blob-meta/v1/{blob_id}"))
+}
+
+/// Additional data for a file's name and type.
+pub fn meta_aad(secret_id: i64, blob_id: i64) -> Vec<u8> {
+    format!("ironleaf/v1/blob-meta/{secret_id}/{blob_id}").into_bytes()
+}
+
 /// Additional data for every chunk of a blob.
 pub fn blob_aad(secret_id: i64, blob_id: i64) -> Vec<u8> {
     format!("ironleaf/v1/blob/{secret_id}/{blob_id}").into_bytes()
@@ -543,6 +563,7 @@ mod tests {
             let blob = seal_blob(&[1; 32], b"a".to_vec(), &msg).unwrap();
             let opened = open_blob(&[1; 32], b"a".to_vec(), &blob).unwrap();
             assert!(*opened == msg, "{len}");
+            assert_eq!(blob.len() as u64, sealed_len(len as u64));
             assert!(open_blob(&[2; 32], b"a".to_vec(), &blob).is_err());
             assert!(open_blob(&[1; 32], b"b".to_vec(), &blob).is_err());
         }

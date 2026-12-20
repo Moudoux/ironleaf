@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, StatusCode, header};
 use serde_json::{Value, json};
 
+use super::file_tests::{slow_upload, until_stored};
 use super::*;
 use crate::auth::CSRF_HEADER;
 use crate::tests::{
@@ -15,12 +16,12 @@ use crate::tests::{
 };
 use crate::throttle::{FREE_ATTEMPTS, Limit, RateLimiter};
 
-const TEXT: &str = "the launch code is 0000\n<b>&amp;</b> 🍂";
-const PASSWORD: &str = "an orange leaf";
-const DAY: i64 = 24 * 3600;
+pub(super) const TEXT: &str = "the launch code is 0000\n<b>&amp;</b> 🍂";
+pub(super) const PASSWORD: &str = "an orange leaf";
+pub(super) const DAY: i64 = 24 * 3600;
 
 /// `TEXT` for a day, for anyone with the link, with `changes` on top.
-fn body(changes: Value) -> Value {
+pub(super) fn body(changes: Value) -> Value {
     let mut b = json!({ "text": TEXT, "lifetime": DAY, "access": "link" });
     let changes = changes.as_object().cloned().unwrap_or_default();
     b.as_object_mut().unwrap().extend(changes);
@@ -28,40 +29,50 @@ fn body(changes: Value) -> Value {
 }
 
 /// Creates and publishes a secret: its ID and token.
-async fn share(h: &Harness, cookie: &str, changes: Value) -> (i64, String) {
+pub(super) async fn share(h: &Harness, cookie: &str, changes: Value) -> (i64, String) {
     let (s, b) = post_json(h, "/api/secrets", cookie, body(changes)).await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let id = b["id"].as_i64().unwrap();
+    (id, publish(h, cookie, id).await)
+}
+
+/// Publishes a draft: its token.
+pub(super) async fn publish(h: &Harness, cookie: &str, id: i64) -> String {
     let publish = format!("/api/secrets/{id}/publish");
     let (s, b) = call(h, "POST", &publish, cookie).await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let link = b["link"].as_str().unwrap();
     let token = link.strip_prefix(&format!("{PUBLIC_URL}/s#")).unwrap();
     assert_eq!(token.len(), 43);
-    (id, token.to_owned())
+    token.to_owned()
 }
 
-async fn open(h: &Harness, cookie: &str, token: &str) -> (StatusCode, Value) {
+pub(super) async fn open(h: &Harness, cookie: &str, token: &str) -> (StatusCode, Value) {
     post_json(h, "/api/link/open", cookie, json!({ "token": token })).await
 }
 
-async fn reveal(h: &Harness, cookie: &str, token: &str, pass: Option<&str>) -> (StatusCode, Value) {
+pub(super) async fn reveal(
+    h: &Harness,
+    cookie: &str,
+    token: &str,
+    pass: Option<&str>,
+) -> (StatusCode, Value) {
     let body = json!({ "token": token, "password": pass });
     post_json(h, "/api/link/reveal", cookie, body).await
 }
 
-async fn details(h: &Harness, cookie: &str, id: i64) -> Value {
+pub(super) async fn details(h: &Harness, cookie: &str, id: i64) -> Value {
     let (s, b) = call(h, "GET", &format!("/api/secrets/{id}"), cookie).await;
     assert_eq!(s, StatusCode::OK, "{b}");
     b
 }
 
-async fn sql(h: &Harness, sql: &str) -> Result<(), sqlx::Error> {
+pub(super) async fn sql(h: &Harness, sql: &str) -> Result<(), sqlx::Error> {
     let sql = sqlx::AssertSqlSafe(sql.to_owned());
     sqlx::raw_sql(sql).execute(&h.state.db).await.map(|_| ())
 }
 
-async fn count(h: &Harness, sql: &str) -> i64 {
+pub(super) async fn count(h: &Harness, sql: &str) -> i64 {
     let sql = sqlx::AssertSqlSafe(sql.to_owned());
     sqlx::query_scalar(sql)
         .fetch_one(&h.state.db)
@@ -71,7 +82,7 @@ async fn count(h: &Harness, sql: &str) -> i64 {
 
 /// As if every secret had been made `secs` earlier, which the database itself
 /// otherwise forbids.
-async fn age(h: &Harness, secs: i64) {
+pub(super) async fn age(h: &Harness, secs: i64) {
     let shift = format!(
         "DROP TRIGGER IF EXISTS secrets_never_loosen;
          UPDATE secrets SET created_at = created_at - {secs}, published_at = published_at - {secs},
@@ -80,14 +91,14 @@ async fn age(h: &Harness, secs: i64) {
     sql(h, &shift).await.unwrap();
 }
 
-fn blob_files(h: &Harness) -> usize {
+pub(super) fn blob_files(h: &Harness) -> usize {
     let dir = h.state.cfg.data_dir.join("blobs");
     std::fs::read_dir(dir).unwrap().count()
 }
 
 /// Waits for a request to be stopped in the queue for Argon2, whose one place
 /// the test holds.
-async fn settle() {
+pub(super) async fn settle() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
@@ -118,12 +129,12 @@ async fn a_secret_is_shared_viewed_and_gone_after_its_last_view() {
 
     let (s, b) = reveal(&h, "", &token, None).await;
     assert_eq!((s, &b["text"]), (StatusCode::OK, &json!(TEXT)));
-    assert_eq!(b["destroyed"], false);
+    assert_eq!(b["last_view"], false);
     let (_, b) = open(&h, "", &token).await;
     assert_eq!(b["facts"]["last_view"], true);
     assert_eq!(blob_files(&h), 1);
     let (_, b) = reveal(&h, "", &token, None).await;
-    assert_eq!((&b["text"], &b["destroyed"]), (&json!(TEXT), &json!(true)));
+    assert_eq!((&b["text"], &b["last_view"]), (&json!(TEXT), &json!(true)));
 
     assert_eq!(reveal(&h, "", &token, None).await.0, StatusCode::NOT_FOUND);
     let d = details(&h, &me, id).await;
@@ -171,6 +182,10 @@ async fn options_are_checked() {
     let uid = user_id(&h, "alice").await;
     for bad in [
         json!({ "text": " \n" }),
+        json!({ "files": vec![json!({ "name": "a", "size": 1 }); 21] }),
+        json!({ "files": [{ "name": "a", "size": 100 << 20 }] }),
+        json!({ "files": vec![json!({ "name": "a", "size": u64::MAX }); 2] }),
+        json!({ "files": [{ "name": "x".repeat(256), "size": 1 }] }),
         json!({ "text": "x".repeat((1 << 20) + 1) }),
         json!({ "lifetime": 299 }),
         json!({ "lifetime": 30 * DAY + 1 }),
@@ -524,6 +539,39 @@ async fn a_secret_that_ends_during_a_reveal_is_not_shown() {
     }
 }
 
+/// Its last view was taken between looking it up and reading its text, whose row
+/// was still there but whose file is not. That's a dead link, not a fault.
+#[tokio::test]
+async fn a_text_that_disappears_during_a_reveal_is_a_dead_link() {
+    let h = Arc::new(harness().await);
+    let me = sign_in_unlocked(&h, "alice").await;
+    for (ended, want) in [(true, 404), (false, 500)] {
+        let (id, token) = share(&h, &me, json!({ "password": PASSWORD })).await;
+        let queue = h.state.link_passwords.argon.permits().clone();
+        let held = queue.acquire_owned().await.unwrap();
+        let h2 = h.clone();
+        let waiting = tokio::spawn(async move { reveal(&h2, "", &token, Some(PASSWORD)).await });
+        settle().await;
+        let file: String = sqlx::query_scalar("SELECT file FROM blobs WHERE secret_id = ?")
+            .bind(id)
+            .fetch_one(&h.state.db)
+            .await
+            .unwrap();
+        h.state.blobs.remove(vec![file]).await;
+        if ended {
+            let end = format!(
+                "UPDATE secrets SET state = 'destroyed', cek = NULL, token_hash = NULL,
+                        token = NULL, password = NULL, destroyed_at = 0, reason = 'views'
+                 WHERE id = {id}"
+            );
+            sql(&h, &end).await.unwrap();
+        }
+        drop(held);
+        let (s, b) = waiting.await.unwrap();
+        assert_eq!(s.as_u16(), want, "{b}");
+    }
+}
+
 // --- Locking -----------------------------------------------------------------
 
 /// PLAN §14: locking stops reveals.
@@ -712,13 +760,13 @@ fn capture_log() -> Log {
     log
 }
 
-fn has(haystack: &[u8], needle: &[u8]) -> bool {
+pub(super) fn has(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 /// Every file under `data/`, names included, and whatever else this process
 /// holds open that has no name: deleted temporary files and memory files.
-fn everything_stored(h: &Harness) -> Vec<u8> {
+pub(super) fn everything_stored(h: &Harness) -> Vec<u8> {
     let mut out = Vec::new();
     let mut dirs = vec![h.state.cfg.data_dir.clone()];
     while let Some(dir) = dirs.pop() {
@@ -751,14 +799,31 @@ async fn no_plaintext_is_ever_stored_or_logged() {
     let h = harness().await;
     let me = sign_in_unlocked(&h, "alice").await;
     let text = "MARKER-text ".repeat(20_000);
+    let contents = "MARKER-contents ".repeat(20_000);
     let options = json!({
         "text": text, "label": "MARKER-label", "password": "MARKER-password",
+        "files": [{ "name": "MARKER-name.txt", "type": "text/MARKER", "size": contents.len() }],
     });
-    let (id, token) = share(&h, &me, options).await;
+    let (_, b) = post_json(&h, "/api/secrets", &me, body(options)).await;
+    let id = b["id"].as_i64().unwrap();
+    // While it's on its way, too.
+    let (to_upload, upload) = slow_upload(&h, &me, id, 0);
+    let part = |s: &str| axum::body::Bytes::copy_from_slice(s.as_bytes());
+    to_upload.send(part(&contents[..200_000])).await.unwrap();
+    until_stored(&h, text.len() as u64 + 100_000).await;
+    assert!(!has(&everything_stored(&h), b"MARKER"), "during the upload");
+    to_upload.send(part(&contents[200_000..])).await.unwrap();
+    drop(to_upload);
+    assert_eq!(upload.await.unwrap(), StatusCode::NO_CONTENT);
+    let token = publish(&h, &me, id).await;
     assert_eq!(open(&h, "", &token).await.0, StatusCode::OK);
     reveal(&h, "", &token, Some("MARKER-guess")).await;
     let (_, b) = reveal(&h, "", &token, Some("MARKER-password")).await;
     assert!(b["text"] == text, "the marker went through");
+    assert_eq!(b["files"][0]["name"], "MARKER-name.txt");
+    let own = format!("/api/secrets/{id}/files/0");
+    let (_, _, got) = send(&h, "GET", &own, &[("cookie", &me)], Body::empty()).await;
+    assert!(got == contents.as_bytes(), "and so did the file's");
     assert_eq!(details(&h, &me, id).await["label"], "MARKER-label");
     call(&h, "POST", &format!("/api/secrets/{id}/open"), &me).await;
 
@@ -859,7 +924,7 @@ async fn an_owner_can_only_tighten() {
         (&json!(2), &json!(now + 600))
     );
     let (_, b) = reveal(&h, "", &token, None).await;
-    assert_eq!(b["destroyed"], true);
+    assert_eq!(b["last_view"], true);
 }
 
 /// The same rules in the database, whatever the code does.

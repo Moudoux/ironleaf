@@ -23,7 +23,7 @@ server=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/
 "$server" gen-key "$dir/master.key"
 IRONLEAF_DEV=1 IRONLEAF_LISTEN=127.0.0.1:8099 IRONLEAF_PUBLIC_URL=$APP_URL IRONLEAF_DATA_DIR=$dir \
   IRONLEAF_WEB_DIR=web/dist IRONLEAF_OIDC_ISSUER=http://localhost:$PROVIDER_PORT \
-  IRONLEAF_OIDC_CLIENT_ID=ironleaf "$server" serve >"$dir/server.log" 2>&1 &
+  IRONLEAF_OIDC_CLIENT_ID=ironleaf IRONLEAF_MAX_SECRET_MB=40 IRONLEAF_MIN_FREE_GB=0 "$server" serve >"$dir/server.log" 2>&1 &
 pids+=($!)
 google-chrome-stable --headless=new --remote-debugging-port=$CHROME_PORT --user-data-dir="$dir/chrome" \
   --no-first-run --disable-gpu about:blank >"$dir/chrome.log" 2>&1 &

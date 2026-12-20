@@ -4,6 +4,7 @@ import type { Access } from "./types";
 /** What has been filled in so far. */
 export interface Draft {
   text: string;
+  files: File[];
   label: string;
   lifetime: Lifetime;
   access: Access;
@@ -16,6 +17,7 @@ export interface Draft {
 
 export const EMPTY_DRAFT: Draft = {
   text: "",
+  files: [],
   label: "",
   lifetime: DEFAULT_LIFETIME,
   access: "link",

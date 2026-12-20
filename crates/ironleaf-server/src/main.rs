@@ -26,6 +26,7 @@ use crate::blobs::Blobs;
 use crate::config::{Config, OidcConfig};
 use crate::crypto::MasterKey;
 use crate::secrets::LinkPasswords;
+use crate::secrets::grants::Grants;
 use crate::throttle::RateLimiter;
 use crate::vault::Vaults;
 
@@ -52,6 +53,8 @@ pub struct AppState {
     pub sign_ins: Arc<RateLimiter>,
     pub link_requests: Arc<RateLimiter>,
     pub link_passwords: Arc<LinkPasswords>,
+    /// Views whose files may still be downloaded.
+    pub grants: Arc<Grants>,
     pub blobs: Blobs,
 }
 
@@ -154,6 +157,7 @@ async fn serve() -> Result {
             throttle::MAX_CLIENTS,
         )),
         link_passwords: Arc::default(),
+        grants: Arc::default(),
         blobs: Blobs::open(cfg.data_dir.join("blobs"))?,
         cfg: cfg.clone(),
     };

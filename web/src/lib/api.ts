@@ -37,6 +37,34 @@ export async function api<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: 
   return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
+/** Sends a file as it is. Not with `fetch`, which can't say how far it got. */
+export function upload(path: string, file: File, onSent: (bytes: number) => void, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason as Error);
+    const xhr = new XMLHttpRequest();
+    const stop = () => xhr.abort();
+    signal.addEventListener("abort", stop);
+    xhr.onloadend = () => signal.removeEventListener("abort", stop);
+    xhr.onabort = () => reject(signal.reason as Error);
+    xhr.onerror = () => reject(new ApiError(0, `Sending “${file.name}” didn't work. Is it still there, and the server reachable?`));
+    xhr.upload.onprogress = (e) => onSent(e.loaded);
+    xhr.onload = () => {
+      if (xhr.status < 300) return resolve();
+      let error: unknown;
+      try {
+        error = (JSON.parse(xhr.responseText) as { error?: unknown }).error;
+      } catch {
+        /* not from Ironleaf itself */
+      }
+      reject(new ApiError(xhr.status, typeof error === "string" ? error : `The server answered with error ${xhr.status}.`));
+    };
+    xhr.open("PUT", path);
+    xhr.setRequestHeader("x-ironleaf-csrf", "1");
+    xhr.setRequestHeader("content-type", "application/octet-stream");
+    xhr.send(file);
+  });
+}
+
 export const loginUrl = () => `/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`;
 
 const SIGN_IN_ERRORS: Record<string, string> = {

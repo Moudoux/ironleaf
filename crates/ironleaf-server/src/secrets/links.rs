@@ -2,14 +2,17 @@
 //! comes in the body, so it is never in a URL the server sees, and it is never
 //! logged. Every kind of dead link gets the same 404.
 
-use axum::extract::State;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware;
-use axum::routing::post;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::{open_field_bytes, read_text};
+use super::grants::{GRANT, NewGrant};
+use super::{FileInfo, files, list_files, open_cek, open_field_bytes, read_text};
 use crate::auth::{self, Visitor};
 use crate::db::secrets::{self as rows, Linked};
 use crate::error::{AppError, AppResult};
@@ -69,6 +72,9 @@ struct Facts {
     password: bool,
     /// Revealing it destroys it.
     last_view: bool,
+    files: usize,
+    /// Of its text and files together, in bytes.
+    size: i64,
     /// The visitor shared it themselves.
     own: bool,
 }
@@ -83,10 +89,13 @@ async fn open(
     let token = Zeroizing::new(body.token);
     let s = find(&st, &token).await?;
     let status = status(&st, &s, visitor).await?;
+    let files = rows::files(&st.db, s.id).await?.len();
     let facts = matches!(status, Status::Ready | Status::Locked).then(|| Facts {
         expires_at: s.expires_at,
         password: s.password.is_some(),
         last_view: s.view_limit.is_some_and(|n| n - s.views <= 1),
+        files,
+        size: s.size,
         own: visitor == Some(s.owner_id),
     });
     Ok(Json(Opened { status, facts }))
@@ -100,17 +109,45 @@ struct RevealBody {
 
 #[derive(Serialize)]
 struct Revealed {
-    text: String,
+    /// None if it only has files.
+    text: Option<String>,
+    files: Vec<FileInfo>,
     /// That was the last view.
-    destroyed: bool,
+    last_view: bool,
+    /// Where its files are, if it has any: `/api/link/views/{view}/files/{n}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    view: Option<String>,
+    /// For how many seconds downloads can be started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    download_for: Option<u64>,
 }
 
-/// `POST /api/link/reveal`: one view.
+const GRANT_COOKIE: &str = "ironleaf_view";
+
+fn grant_cookie_name(st: &AppState) -> String {
+    // Not `__Host-`, which would send it to every path.
+    let prefix = if st.cfg.https() { "__Secure-" } else { "" };
+    format!("{prefix}{GRANT_COOKIE}")
+}
+
+/// Sent back only for this view's own files.
+fn grant_cookie(st: &AppState, g: &NewGrant) -> HeaderValue {
+    let name = grant_cookie_name(st);
+    let secure = if st.cfg.https() { "; Secure" } else { "" };
+    let (view, token, max_age) = (&g.view, &g.token, GRANT.as_secs());
+    HeaderValue::from_str(&format!(
+        "{name}={token}; Path=/api/link/views/{view}; HttpOnly; SameSite=Strict; \
+         Max-Age={max_age}{secure}"
+    ))
+    .expect("cookie values are base64url")
+}
+
+/// `POST /api/link/reveal`: one view, and a grant to download its files.
 async fn reveal(
     State(st): State<AppState>,
     Visitor(visitor): Visitor,
     Json(body): Json<RevealBody>,
-) -> AppResult<Json<Revealed>> {
+) -> AppResult<Response> {
     let token = Zeroizing::new(body.token);
     let password = body.password.map(Zeroizing::new);
     let s = find(&st, &token).await?;
@@ -133,52 +170,98 @@ async fn reveal(
         }
     }
 
-    let text = match read_text(&st, &key, s.id, &s.cek).await {
-        Ok(text) => text,
-        // Someone else took the last view, and its file, since it was looked up.
+    let read = async {
+        let cek = open_cek(&key, s.id, &s.cek)?;
+        let text = read_text(&st, &cek, s.id).await?;
+        for f in rows::files(&st.db, s.id).await? {
+            files::check_whole(&st, &f).await?;
+        }
+        let files = list_files(&st, &cek, s.id).await?;
+        // It had something when it was published.
+        if text.is_none() && files.is_empty() {
+            return Err(AppError::NotFound);
+        }
+        Ok((text, files))
+    };
+    let (text, files) = match read.await {
+        Ok(read) => read,
+        // Someone else took the last view, and its blobs, since it was looked up.
         Err(_) if rows::by_token(&st.db, &auth::hash(&token)).await?.is_none() => {
             return Err(AppError::NotFound);
         }
         Err(e) => return Err(e),
     };
     drop(key);
-    let destroyed = count(&st, &s).await?;
-    Ok(Json(Revealed {
-        text: text.to_string(),
-        destroyed,
-    }))
+    let (last_view, grant) = count(&st, &s, !files.is_empty()).await?;
+    let mut headers = HeaderMap::new();
+    if let Some(g) = &grant {
+        headers.insert(header::SET_COOKIE, grant_cookie(&st, g));
+    }
+    let body = Revealed {
+        text: text.map(|t| t.to_string()),
+        files,
+        last_view,
+        download_for: grant.as_ref().map(|_| GRANT.as_secs()),
+        view: grant.map(|g| g.view),
+    };
+    Ok((headers, Json(body)).into_response())
 }
 
-/// Counts the view and, if it was the last, destroys the secret. Nothing may be
-/// shown unless this succeeds.
+/// Counts the view and, if it was the last, destroys the secret, or leaves that
+/// to the sweeper if it has files: they stay until the grant made here is over.
+/// Nothing may be shown unless this succeeds.
 ///
 /// Under the owner's transition lock: a lock or reset of their vault either came
 /// first, and then this refuses without using a view, or waits until the view
 /// is counted. It runs to its end even if the visitor goes away.
-async fn count(st: &AppState, s: &Linked) -> AppResult<bool> {
+async fn count(st: &AppState, s: &Linked, has_files: bool) -> AppResult<(bool, Option<NewGrant>)> {
     let (st, id, owner_id) = (st.clone(), s.id, s.owner_id);
     let task = tokio::spawn(async move {
         let _held = st.vaults.transition(owner_id).await;
         if st.vaults.get(owner_id).is_none() {
             return Err(AppError::OwnerLocked);
         }
-        let counted = rows::count_view(&st.db, id)
-            .await?
-            .ok_or(AppError::NotFound)?;
+        // Before the view is counted, or the sweeper could come in between and
+        // find a secret on its last view that nobody is downloading.
+        let grant = has_files.then(|| st.grants.add(id, owner_id)).transpose()?;
+        let counted = match rows::count_view(&st.db, id).await {
+            Ok(Some(counted)) => counted,
+            not => {
+                if let Some(g) = &grant {
+                    st.grants.cancel(&g.view);
+                }
+                not?;
+                return Err(AppError::NotFound);
+            }
+        };
         tracing::info!(secret_id = id, last = counted.last, "revealed a secret");
         if counted.last {
-            st.blobs.remove(counted.files).await;
+            st.blobs.remove(counted.gone).await;
             st.link_passwords.attempts.clear(id);
         }
-        Ok(counted.last)
+        Ok((counted.last, grant))
     });
     task.await
         .unwrap_or_else(|e| Err(AppError::Internal(format!("counting a view: {e}"))))
+}
+
+/// `GET /api/link/views/{view}/files/{n}`: one of a view's files, for whoever
+/// made that view. A plain link in the page, so the browser saves it as it comes.
+async fn download(
+    State(st): State<AppState>,
+    Path((view, n)): Path<(String, i64)>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let token = auth::cookie_value(&headers, &grant_cookie_name(&st)).ok_or(AppError::NotFound)?;
+    let running = st.grants.begin(&view, token)?;
+    let (owner_id, id) = (running.owner_id, running.secret_id);
+    files::send(&st, owner_id, id, n, Some(running)).await
 }
 
 pub fn routes(st: &AppState) -> Router<AppState> {
     Router::new()
         .route("/api/link/open", post(open))
         .route("/api/link/reveal", post(reveal))
+        .route("/api/link/views/{view}/files/{n}", get(download))
         .route_layer(middleware::from_fn_with_state(st.clone(), throttle::links))
 }

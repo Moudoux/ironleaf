@@ -19,8 +19,10 @@ aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 # 0.11 only wipes its copy of the key with `zeroize` on.
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+# Streams files in and out. Already in the tree via axum.
+futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4.4"
-# prctl(PR_SET_DUMPABLE) and umask at startup. Already in the tree via tokio.
+# prctl(PR_SET_DUMPABLE) and umask at startup, and the free disk space. Already in the tree via tokio.
 libc = { version = "0.2.191", default-features = false }
 # The SQLite sqlx already bundles, for the time limit per statement (sql_limit.rs).
 libsqlite3-sys = { version = "0.40.0", default-features = false }

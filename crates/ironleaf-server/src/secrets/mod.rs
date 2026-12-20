@@ -1,6 +1,10 @@
 //! Secrets that destroy themselves: sealing, opening and destroying them
 //! (docs/PLAN.md §5 to §8). `routes` is for their owners, `links` for visitors.
 
+#[cfg(test)]
+mod file_tests;
+mod files;
+pub mod grants;
 pub mod links;
 pub mod routes;
 #[cfg(test)]
@@ -8,6 +12,8 @@ mod tests;
 
 use std::time::Duration;
 
+use files::Meta;
+use serde::Serialize;
 use zeroize::Zeroizing;
 
 use crate::AppState;
@@ -67,9 +73,17 @@ impl LinkPasswords {
     }
 }
 
+/// A file that will be uploaded to a draft.
+struct NewFile {
+    meta: Meta,
+    size: u64,
+}
+
 /// A new secret's options, checked by `routes`.
 struct Draft {
-    text: Zeroizing<String>,
+    /// None if it only has files.
+    text: Option<Zeroizing<String>>,
+    files: Vec<NewFile>,
     label: Option<Zeroizing<String>>,
     password: Option<Zeroizing<String>>,
     access: &'static str,
@@ -78,7 +92,8 @@ struct Draft {
     lifetime: i64,
 }
 
-/// Seals a new secret as a draft, with its text on disk. Returns its ID.
+/// Seals a new secret as a draft, with its text on disk and room for its files.
+/// Returns its ID.
 async fn create(st: &AppState, owner_id: i64, d: Draft) -> AppResult<i64> {
     // Refuse before spending time on Argon2.
     vault::require(st, owner_id).await?;
@@ -92,8 +107,8 @@ async fn create(st: &AppState, owner_id: i64, d: Draft) -> AppResult<i64> {
     let _held = st.vaults.transition(owner_id).await;
     let key = vault::require(st, owner_id).await?;
     let cek = crypto::random_secret::<32>()?;
-    let file = auth::random_token()?;
-    let size = d.text.len() as i64;
+    let text_len = d.text.as_ref().map_or(0, |t| t.len() as u64);
+    let size = text_len + d.files.iter().map(|f| f.size).sum::<u64>();
 
     let mut tx = st.db.begin_with("BEGIN IMMEDIATE").await?;
     if rows::count_open(&mut tx, owner_id).await? >= MAX_LIVE {
@@ -101,12 +116,30 @@ async fn create(st: &AppState, owner_id: i64, d: Draft) -> AppResult<i64> {
             "You have {MAX_LIVE} secrets, the most allowed. Revoke one first."
         )));
     }
+    // Both limits count what drafts have reserved, in the transaction that
+    // reserves it, so requests sent at once can't pass them together.
+    if rows::stored(&mut *tx, owner_id).await? as u64 + size > st.cfg.max_user {
+        return Err(AppError::BadRequest(
+            "That's more than you have room for. Revoke a secret with files first.".into(),
+        ));
+    }
+    // What is still to come is read before the free space: a file finished in
+    // between counts twice rather than not at all.
+    let awaited = rows::awaited(&mut tx).await? as u64;
+    let free = st.blobs.free();
+    let free = free.map_err(|e| AppError::Internal(format!("free disk space: {e}")))?;
+    if free < st.cfg.min_free.saturating_add(awaited).saturating_add(size) {
+        tracing::warn!(free, "refused a secret: the disk is too full");
+        return Err(AppError::DiskFull(
+            "The server's disk is too full for that right now.".into(),
+        ));
+    }
     let new = NewSecret {
         owner_id,
         access: d.access,
         has_password: verifier.is_some(),
         view_limit: d.view_limit,
-        size,
+        size: size as i64,
         lifetime: d.lifetime,
     };
     let id = rows::insert_draft(&mut tx, &new).await?;
@@ -124,18 +157,31 @@ async fn create(st: &AppState, owner_id: i64, d: Draft) -> AppResult<i64> {
             ));
         }
     }
-    let blob_id = rows::insert_text_blob(&mut tx, id, &file, size).await?;
+    let mut text = None;
+    if let Some(t) = d.text {
+        let file = auth::random_token()?;
+        let blob_id = rows::insert_text_blob(&mut tx, id, &file, text_len as i64).await?;
+        text = Some((t, file, blob_id));
+    }
+    for f in d.files {
+        let name = auth::random_token()?;
+        let blob_id = rows::insert_file_blob(&mut tx, id, &name, f.size as i64).await?;
+        let meta = files::seal_meta(&cek, id, blob_id, &f.meta)?;
+        rows::set_meta(&mut tx, blob_id, &meta).await?;
+    }
     tx.commit().await?;
 
     // After the row that names it, so the sweeper never takes it for a
     // leftover. If this fails, the draft can't be published and is swept up.
-    let sealed = crypto::seal_blob(
-        &blob_key(cek.as_ref(), blob_id),
-        blob_aad(id, blob_id),
-        d.text.as_bytes(),
-    )?;
-    st.blobs.write(&file, sealed).await?;
-    rows::mark_stored(&st.db, blob_id).await?;
+    if let Some((text, file, blob_id)) = text {
+        let sealed = crypto::seal_blob(
+            &blob_key(cek.as_ref(), blob_id),
+            blob_aad(id, blob_id),
+            text.as_bytes(),
+        )?;
+        st.blobs.write(&file, sealed).await?;
+        rows::mark_stored(&st.db, blob_id).await?;
+    }
     Ok(id)
 }
 
@@ -158,30 +204,61 @@ fn text(plain: &[u8]) -> AppResult<Zeroizing<String>> {
         .map_err(|_| AppError::Internal("sealed text isn't UTF-8".into()))
 }
 
-/// Decrypts a secret's text. Only for callers that checked who is asking.
-async fn read_text(
-    st: &AppState,
-    key: &UserKey,
-    id: i64,
-    cek: &[u8],
-) -> AppResult<Zeroizing<String>> {
-    let cek = crypto::open_with(key.dek(), &secret_aad(id, "cek"), cek)?;
-    let (blob_id, file, size) = rows::text_blob(&st.db, id)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    // Room for the header and tags.
-    let sealed = st.blobs.read(&file, size as u64 + 4096).await?;
-    let plain = crypto::open_blob(&blob_key(&cek, blob_id), blob_aad(id, blob_id), &sealed)?;
-    text(&plain)
+/// Opens a secret's content key.
+fn open_cek(key: &UserKey, id: i64, sealed: &[u8]) -> AppResult<Zeroizing<[u8; 32]>> {
+    let plain = open_field_bytes(key, id, "cek", sealed)?;
+    let mut cek = Zeroizing::new([0u8; 32]);
+    if plain.len() != cek.len() {
+        return Err(AppError::Internal("bad stored content key".into()));
+    }
+    cek.copy_from_slice(&plain);
+    Ok(cek)
+}
+
+/// Decrypts a secret's text, if it has one. Only for callers that checked who is
+/// asking.
+async fn read_text(st: &AppState, cek: &[u8; 32], id: i64) -> AppResult<Option<Zeroizing<String>>> {
+    let Some((blob_id, file, size)) = rows::text_blob(&st.db, id).await? else {
+        return Ok(None);
+    };
+    let sealed = st
+        .blobs
+        .read(&file, crypto::sealed_len(size as u64))
+        .await?;
+    let plain = crypto::open_blob(&blob_key(cek, blob_id), blob_aad(id, blob_id), &sealed)?;
+    text(&plain).map(Some)
+}
+
+/// One of a secret's files, for someone who may have it. Its number is its place
+/// in the list.
+#[derive(Serialize)]
+struct FileInfo {
+    #[serde(flatten)]
+    meta: Meta,
+    size: i64,
+}
+
+/// What a secret's files are called.
+async fn list_files(st: &AppState, cek: &[u8; 32], id: i64) -> AppResult<Vec<FileInfo>> {
+    let mut out = Vec::new();
+    for f in rows::files(&st.db, id).await? {
+        out.push(FileInfo {
+            meta: files::open_meta(cek, id, &f)?,
+            size: f.size,
+        });
+    }
+    Ok(out)
 }
 
 /// One pass of the sweeper. It only cleans up: what has expired or run out is
 /// refused without it.
 pub async fn sweep(st: &AppState, draft_ttl: i64) -> AppResult<()> {
-    for id in rows::sweep(&st.db, draft_ttl).await? {
+    for id in rows::sweep(&st.db, draft_ttl, |id| st.grants.busy(id)).await? {
         tracing::info!(secret_id = id, "swept up a secret");
         st.link_passwords.attempts.clear(id);
+        st.grants.end_secret(id);
     }
+    st.grants.sweep();
     // Files are listed before rows: a new blob's row is there before its file.
     let files = st.blobs.list().await?;
     if files.is_empty() {

@@ -72,6 +72,23 @@ export interface Person {
   email: string | null;
 }
 
+/** A file's place in its list is its number. */
+export interface FileInfo {
+  name: string;
+  /** As the uploader's browser had it; may be empty. */
+  type: string;
+  size: number;
+}
+
+/** `GET /api/limits`, in bytes but for `files` */
+export interface Limits {
+  text: number;
+  files: number;
+  secret: number;
+  /** What the user still has room for. */
+  left: number;
+}
+
 /** One of `GET /api/secrets` */
 export interface Secret {
   id: number;
@@ -83,8 +100,10 @@ export interface Secret {
   views: number;
   /** Null: only time ends it. */
   view_limit: number | null;
-  /** Bytes. */
+  /** Of its text and files together, in bytes. */
   size: number;
+  /** How many, while they're there. */
+  files: number;
   published_at: number;
   expires_at: number;
   destroyed_at: number | null;
@@ -95,12 +114,16 @@ export interface Secret {
 export interface SecretDetails extends Secret {
   /** Only while it's live. */
   link: string | null;
+  /** Only while it's live. Each is at `/api/secrets/{id}/files/{n}`. */
+  contents: FileInfo[];
   viewers: Person[];
 }
 
 /** `POST /api/secrets` */
 export interface NewSecret {
   text: string;
+  /** Sent after it, each to `PUT /api/secrets/{id}/files/{n}`. */
+  files: FileInfo[];
   label?: string;
   /** Seconds. */
   lifetime: number;
@@ -120,13 +143,22 @@ export interface OpenedLink {
     expires_at: number;
     password: boolean;
     last_view: boolean;
+    files: number;
+    /** Of everything in it, in bytes. */
+    size: number;
     own: boolean;
   };
 }
 
 /** `POST /api/link/reveal` */
 export interface RevealedSecret {
-  text: string;
+  /** Null if it only has files. */
+  text: string | null;
+  files: FileInfo[];
   /** That was the last view. */
-  destroyed: boolean;
+  last_view: boolean;
+  /** With files: each is at `/api/link/views/{view}/files/{n}`. */
+  view?: string;
+  /** With files: for how many seconds downloads can be started. */
+  download_for?: number;
 }

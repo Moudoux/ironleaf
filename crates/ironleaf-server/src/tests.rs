@@ -12,7 +12,7 @@ use tower::ServiceExt;
 use crate::auth::CSRF_HEADER;
 use crate::auth::oidc::tests::{Fake, TestKey, claims, live, serve};
 use crate::blobs::Blobs;
-use crate::config::Config;
+use crate::config::{Config, MB};
 use crate::crypto::MasterKey;
 use crate::throttle::{Limit, RateLimiter};
 use crate::vault::Vaults;
@@ -43,6 +43,9 @@ pub async fn harness_with(change: impl FnOnce(&mut AppState)) -> Harness {
         master_key_file: dir.path().join("unused"),
         oidc: None,
         trusted_proxies: Default::default(),
+        max_secret: 100 * MB,
+        max_user: 1024 * MB,
+        min_free: 0,
         dev: false,
     };
     let key = MasterKey::for_tests(3);
@@ -54,6 +57,7 @@ pub async fn harness_with(change: impl FnOnce(&mut AppState)) -> Harness {
         sign_ins: Arc::new(RateLimiter::new(crate::throttle::SIGN_IN_LIMIT, 100)),
         link_requests: Arc::new(RateLimiter::new(crate::throttle::LINK_LIMIT, 100)),
         link_passwords: Arc::default(),
+        grants: Arc::default(),
         blobs: Blobs::open(cfg.data_dir.join("blobs")).unwrap(),
         cfg: Arc::new(cfg),
     };
@@ -183,6 +187,9 @@ async fn the_api_needs_a_session() {
             ("GET", "/api/sessions"),
             ("GET", "/api/secrets"),
             ("POST", "/api/secrets/1/open"),
+            ("PUT", "/api/secrets/1/files/0"),
+            ("GET", "/api/secrets/1/files/0"),
+            ("GET", "/api/limits"),
             ("GET", "/api/people"),
             ("POST", "/api/vault/lock"),
             ("POST", "/auth/logout"),

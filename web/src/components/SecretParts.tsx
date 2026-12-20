@@ -1,12 +1,14 @@
 // Pieces shared by the screens for creating, managing and viewing secrets.
 
-import { Check, Copy } from "lucide-react";
-import { useId, useState } from "react";
+import { Check, Copy, Download, File } from "lucide-react";
+import { type ReactNode, useId, useState } from "react";
 
 import { Segmented } from "@/components/ui/choice";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { type Lifetime, PRESETS, UNITS, type Unit } from "@/lib/lifetime";
+import type { FileInfo } from "@/lib/types";
+import { fileSize } from "@/lib/utils";
 
 /** Copies `text`. Says so if the browser won't, since the text can still be selected. */
 export function CopyButton({
@@ -51,6 +53,43 @@ export function SecretText({ text }: { text: string }) {
     >
       {text}
     </pre>
+  );
+}
+
+/** Files by name and size, each with something to do with it. */
+export function FileList({
+  files,
+  action,
+}: {
+  files: Pick<FileInfo, "name" | "size">[];
+  action: (file: Pick<FileInfo, "name" | "size">, n: number) => ReactNode;
+}) {
+  return (
+    <ul aria-label="Files" className="bg-background divide-y rounded-lg border">
+      {files.map((f, n) => (
+        // Two files can have one name, and their order never changes while they're shown.
+        <li key={n} className="flex min-h-12 items-center gap-3 py-2 pr-2 pl-3.5 text-sm">
+          <File className="text-muted-foreground size-4 shrink-0" />
+          <span className="min-w-0 flex-1">
+            {/* Never cut short, which could hide what kind of file it is. */}
+            <span className="block font-medium wrap-anywhere">{f.name}</span>
+            <span className="text-muted-foreground block text-[13px]">{fileSize(f.size)}</span>
+          </span>
+          {action(f, n)}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A plain link, so that the browser saves the file as it arrives and shows how far it is. */
+export function DownloadLink({ href, name }: { href: string; name: string }) {
+  return (
+    <Button asChild variant="outline" size="sm">
+      <a href={href} download aria-label={`Download ${name}`}>
+        <Download /> Download
+      </a>
+    </Button>
   );
 }
 

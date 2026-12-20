@@ -5,7 +5,7 @@
 
 use serde::Serialize;
 use sqlx::FromRow;
-use sqlx::sqlite::{SqliteConnection, SqlitePool};
+use sqlx::sqlite::{SqliteConnection, SqliteExecutor, SqlitePool};
 
 use super::{Sql, empty_wal, now};
 
@@ -36,6 +36,24 @@ pub async fn count_open(tx: &mut SqliteConnection, owner_id: i64) -> Sql<i64> {
     .bind(now())
     .fetch_one(tx)
     .await
+}
+
+/// What the owner's secrets take up, drafts included, in bytes. Those that have
+/// expired count until they are swept up, as their files are still there.
+pub async fn stored(db: impl SqliteExecutor<'_>, owner_id: i64) -> Sql<i64> {
+    sqlx::query_scalar(
+        "SELECT coalesce(sum(size), 0) FROM secrets WHERE owner_id = ? AND state != 'destroyed'",
+    )
+    .bind(owner_id)
+    .fetch_one(db)
+    .await
+}
+
+/// What everyone's drafts are still to put on the disk, in bytes.
+pub async fn awaited(tx: &mut SqliteConnection) -> Sql<i64> {
+    sqlx::query_scalar("SELECT coalesce(sum(size), 0) FROM blobs WHERE NOT stored")
+        .fetch_one(tx)
+        .await
 }
 
 /// Makes an empty draft; its ID is needed to seal what goes in it.
@@ -102,12 +120,121 @@ pub async fn insert_text_blob(
     .await
 }
 
-pub async fn mark_stored(db: &SqlitePool, blob_id: i64) -> Sql<()> {
-    sqlx::query("UPDATE blobs SET stored = 1 WHERE id = ?")
+/// A file that is still to come. Its ID is needed to seal what it's called.
+pub async fn insert_file_blob(
+    tx: &mut SqliteConnection,
+    secret_id: i64,
+    file: &str,
+    size: i64,
+) -> Sql<i64> {
+    sqlx::query_scalar(
+        "INSERT INTO blobs (secret_id, kind, file, size, meta) VALUES (?, 'file', ?, ?, x'')
+         RETURNING id",
+    )
+    .bind(secret_id)
+    .bind(file)
+    .bind(size)
+    .fetch_one(tx)
+    .await
+}
+
+pub async fn set_meta(tx: &mut SqliteConnection, blob_id: i64, meta: &[u8]) -> Sql<()> {
+    sqlx::query("UPDATE blobs SET meta = ? WHERE id = ?")
+        .bind(meta)
+        .bind(blob_id)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
+/// False if the draft it belongs to is gone.
+pub async fn mark_stored(db: &SqlitePool, blob_id: i64) -> Sql<bool> {
+    let r = sqlx::query("UPDATE blobs SET stored = 1 WHERE id = ?")
         .bind(blob_id)
         .execute(db)
         .await?;
-    Ok(())
+    Ok(r.rows_affected() > 0)
+}
+
+#[derive(Debug, FromRow)]
+pub struct FileRow {
+    pub blob_id: i64,
+    pub file: String,
+    pub size: i64,
+    pub stored: bool,
+    /// Its name and type, sealed.
+    pub meta: Vec<u8>,
+}
+
+const FILES: &str = "SELECT id AS blob_id, file, size, stored, meta FROM blobs
+                     WHERE kind = 'file' AND secret_id = ? ORDER BY id";
+
+/// A secret's files, in the order they were given.
+pub async fn files(db: &SqlitePool, secret_id: i64) -> Sql<Vec<FileRow>> {
+    sqlx::query_as(FILES).bind(secret_id).fetch_all(db).await
+}
+
+/// File number `n`, from 0, of a secret whose sealed content key is `cek`.
+async fn nth(
+    db: &SqlitePool,
+    secret_id: i64,
+    n: i64,
+    cek: Option<Vec<u8>>,
+) -> Sql<Option<(Vec<u8>, FileRow)>> {
+    let Some(cek) = cek.filter(|_| n >= 0) else {
+        return Ok(None);
+    };
+    let sql = sqlx::AssertSqlSafe(format!("{FILES} LIMIT 1 OFFSET ?"));
+    let row = sqlx::query_as(sql)
+        .bind(secret_id)
+        .bind(n)
+        .fetch_optional(db)
+        .await?;
+    Ok(row.map(|f| (cek, f)))
+}
+
+/// A file of one of the owner's drafts, with the sealed content key.
+pub async fn draft_file(
+    db: &SqlitePool,
+    owner_id: i64,
+    id: i64,
+    n: i64,
+) -> Sql<Option<(Vec<u8>, FileRow)>> {
+    let cek = sqlx::query_scalar(
+        "SELECT cek FROM secrets WHERE id = ? AND owner_id = ? AND state = 'draft'",
+    )
+    .bind(id)
+    .bind(owner_id)
+    .fetch_optional(db)
+    .await?;
+    nth(db, id, n, cek).await
+}
+
+/// A file of a published secret whose files can still be fetched, with the
+/// sealed content key.
+pub async fn file(db: &SqlitePool, id: i64, n: i64) -> Sql<Option<(Vec<u8>, FileRow)>> {
+    let cek = sqlx::query_scalar(
+        "SELECT cek FROM secrets
+         WHERE id = ? AND state IN ('live', 'closing') AND expires_at > ?",
+    )
+    .bind(id)
+    .bind(now())
+    .fetch_optional(db)
+    .await?;
+    nth(db, id, n, cek).await
+}
+
+/// Whether a published secret's files can still be fetched: neither destroyed
+/// nor expired.
+pub async fn still_there(db: &SqlitePool, id: i64) -> Sql<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM secrets
+                        WHERE id = ? AND state IN ('live', 'closing') AND expires_at > ?)",
+    )
+    .bind(id)
+    .bind(now())
+    .fetch_one(db)
+    .await
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +301,8 @@ pub struct Owned {
     pub view_limit: Option<i64>,
     pub views: i64,
     pub size: i64,
+    /// How many files it has; none once it's destroyed.
+    pub files: i64,
     pub published_at: i64,
     pub expires_at: i64,
     pub destroyed_at: Option<i64>,
@@ -183,9 +312,15 @@ pub struct Owned {
 impl Owned {
     fn at(mut self, t: i64) -> Self {
         if self.state != "destroyed" && self.expires_at <= t {
+            let used_up = self.state == "closing";
             self.state = "destroyed".into();
             self.destroyed_at = Some(self.expires_at);
-            self.reason = Some("expired".into());
+            self.reason = Some(if used_up { "views" } else { "expired" }.into());
+            self.files = 0;
+        }
+        // One whose last view is used is over for its owner too, though that
+        // view's downloads still need the key.
+        if self.state != "live" {
             self.cek = None;
             self.token = None;
         }
@@ -194,7 +329,9 @@ impl Owned {
 }
 
 const OWNED: &str = "SELECT id, state, cek, token, label, access, has_password, view_limit, views,
-                            size, published_at, expires_at, destroyed_at, reason
+                            size, published_at, expires_at, destroyed_at, reason,
+                            (SELECT count(*) FROM blobs
+                             WHERE secret_id = secrets.id AND kind = 'file') AS files
                      FROM secrets WHERE state != 'draft' AND owner_id = ?";
 
 /// The owner's published secrets, newest first.
@@ -316,13 +453,14 @@ pub struct Linked {
     pub password: Option<Vec<u8>>,
     pub view_limit: Option<i64>,
     pub views: i64,
+    pub size: i64,
     pub expires_at: i64,
 }
 
 /// Every kind of dead link is the same `None`.
 pub async fn by_token(db: &SqlitePool, token_hash: &[u8]) -> Sql<Option<Linked>> {
     sqlx::query_as(
-        "SELECT id, owner_id, access, cek, password, view_limit, views, expires_at FROM secrets
+        "SELECT id, owner_id, access, cek, password, view_limit, views, size, expires_at FROM secrets
          WHERE token_hash = ? AND state = 'live' AND expires_at > ?",
     )
     .bind(token_hash)
@@ -341,7 +479,7 @@ pub async fn is_viewer(db: &SqlitePool, secret_id: i64, user_id: i64) -> Sql<boo
     .await
 }
 
-/// The text's blob: its row ID, file name and size.
+/// The text's blob, if it has a text: its row ID, file name and size.
 pub async fn text_blob(db: &SqlitePool, secret_id: i64) -> Sql<Option<(i64, String, i64)>> {
     sqlx::query_as("SELECT id, file, size FROM blobs WHERE secret_id = ? AND kind = 'text'")
         .bind(secret_id)
@@ -350,9 +488,11 @@ pub async fn text_blob(db: &SqlitePool, secret_id: i64) -> Sql<Option<(i64, Stri
 }
 
 pub struct Counted {
-    /// This was the last view: the secret is destroyed.
+    /// This was the last view. The secret is destroyed, or `closing` if it has
+    /// files, which stay until the sweeper finds that nobody may fetch them.
     pub last: bool,
-    pub files: Vec<String>,
+    /// Blobs to delete now.
+    pub gone: Vec<String>,
 }
 
 /// Counts a view, if the secret still has one to give: the one place that
@@ -376,8 +516,8 @@ pub async fn count_view(db: &SqlitePool, id: i64) -> Sql<Option<Counted>> {
         return Ok(None);
     };
     let last = left == Some(0);
-    let files = if last {
-        destroy(&mut tx, id, "views").await?
+    let gone = if last {
+        use_up(&mut tx, id).await?
     } else {
         Vec::new()
     };
@@ -385,19 +525,39 @@ pub async fn count_view(db: &SqlitePool, id: i64) -> Sql<Option<Counted>> {
     if last {
         empty_wal(db).await;
     }
-    Ok(Some(Counted { last, files }))
+    Ok(Some(Counted { last, gone }))
+}
+
+/// After the last view. The text, which was just shown, goes at once either way.
+async fn use_up(tx: &mut SqliteConnection, id: i64) -> Sql<Vec<String>> {
+    let closing = sqlx::query(
+        "UPDATE secrets SET state = 'closing'
+         WHERE id = ? AND EXISTS (SELECT 1 FROM blobs WHERE secret_id = ? AND kind = 'file')",
+    )
+    .bind(id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    if closing.rows_affected() == 0 {
+        return destroy(tx, id, "views").await;
+    }
+    sqlx::query_scalar("DELETE FROM blobs WHERE secret_id = ? AND kind = 'text' RETURNING file")
+        .bind(id)
+        .fetch_all(tx)
+        .await
 }
 
 // --- Destroying ------------------------------------------------------------
 
-/// Clears every key a published secret has. One whose time was up already went
-/// by that, whatever came first to notice.
+/// Clears every key a published secret has. One whose views or time were up
+/// already went by that, whatever came first to notice.
 async fn destroy(tx: &mut SqliteConnection, id: i64, reason: &str) -> Sql<Vec<String>> {
     let t = now();
     sqlx::query(
         "UPDATE secrets SET state = 'destroyed', cek = NULL, token_hash = NULL, token = NULL,
                             password = NULL, destroyed_at = ?,
-                            reason = CASE WHEN expires_at <= ? THEN 'expired' ELSE ? END
+                            reason = CASE WHEN state = 'closing' THEN 'views'
+                                          WHEN expires_at <= ? THEN 'expired' ELSE ? END
          WHERE id = ? AND state IN ('live', 'closing')",
     )
     .bind(t)
@@ -461,14 +621,14 @@ pub(super) async fn delete_all(tx: &mut SqliteConnection, owner_id: i64) -> Sql<
     Ok(files)
 }
 
-/// Destroys what expired or is on its last view, and deletes drafts older than
-/// `draft_ttl` and what was destroyed 90 days ago. Returns the IDs destroyed or
-/// deleted.
-pub async fn sweep(db: &SqlitePool, draft_ttl: i64) -> Sql<Vec<i64>> {
+/// Destroys what expired, and what had its last view unless `busy` says that its
+/// files may still be fetched. Deletes drafts older than `draft_ttl` and what was
+/// destroyed 90 days ago. Returns the IDs destroyed or deleted.
+pub async fn sweep(db: &SqlitePool, draft_ttl: i64, busy: impl Fn(i64) -> bool) -> Sql<Vec<i64>> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let t = now();
-    let over: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, state FROM secrets
+    let mut over: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
+        "SELECT id, state, expires_at FROM secrets
          WHERE state = 'closing' OR (state = 'live' AND expires_at <= ?)
                OR (state = 'draft' AND created_at <= ?)
                OR (state = 'destroyed' AND destroyed_at <= ?)",
@@ -478,17 +638,20 @@ pub async fn sweep(db: &SqlitePool, draft_ttl: i64) -> Sql<Vec<i64>> {
     .bind(t - KEEP_DESTROYED)
     .fetch_all(&mut *tx)
     .await?;
-    for (id, state) in &over {
+    // Asked under the write lock: a grant is there before the view that makes its
+    // secret `closing` is committed.
+    over.retain(|(id, state, end)| state != "closing" || *end <= Some(t) || !busy(*id));
+    for (id, state, _) in &over {
         // Their files are deleted with the others that no row names.
         match state.as_str() {
             "draft" | "destroyed" => delete(&mut tx, *id).await?,
-            _ => destroy(&mut tx, *id, "views").await?,
+            _ => destroy(&mut tx, *id, "expired").await?,
         };
     }
     tx.commit().await?;
     // Also when nothing was: an earlier call may have left some behind.
     empty_wal(db).await;
-    Ok(over.into_iter().map(|(id, _)| id).collect())
+    Ok(over.into_iter().map(|(id, ..)| id).collect())
 }
 
 pub async fn blob_files(db: &SqlitePool) -> Sql<Vec<String>> {

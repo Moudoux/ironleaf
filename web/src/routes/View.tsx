@@ -7,7 +7,7 @@ import { type FormEvent, useId, useState } from "react";
 
 import { ErrorNote, Foot, Frame, Heading, LinkButton, Loading, ServerDown } from "@/components/Frame";
 import { Leaf } from "@/components/Leaf";
-import { CopyButton, SecretText } from "@/components/SecretParts";
+import { CopyButton, DownloadLink, FileList, SecretText } from "@/components/SecretParts";
 import { SignIn } from "@/components/SignIn";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,15 +16,18 @@ import { linkToken, signingInForLink } from "@/lib/link";
 import { useMe, useSignOut } from "@/lib/queries";
 import { useNow } from "@/lib/secrets";
 import type { OpenedLink, RevealedSecret } from "@/lib/types";
-import { duration, when } from "@/lib/utils";
+import { count, duration, fileSize, when } from "@/lib/utils";
 
 const CHECK_AGAIN = 30_000;
+
+/** With when its downloads end, by this device's clock, which may differ from the server's. */
+type Shown = RevealedSecret & { until: number };
 
 export function View() {
   const token = linkToken();
   // Held here, above everything the link's state can swap out: once revealed it may be gone from
   // the server.
-  const [revealed, setRevealed] = useState<RevealedSecret | null>(null);
+  const [revealed, setRevealed] = useState<Shown | null>(null);
   const link = useQuery({
     queryKey: ["link"],
     queryFn: () => api<OpenedLink>("POST", "/api/link/open", { token }),
@@ -79,7 +82,7 @@ export function View() {
         <Ready
           token={token}
           facts={link.data.facts!}
-          onRevealed={setRevealed}
+          onRevealed={(r) => setRevealed({ ...r, until: Math.floor(Date.now() / 1000) + (r.download_for ?? 0) })}
           onChanged={() => void link.refetch()}
         />
       );
@@ -166,13 +169,18 @@ function Ready({
   return (
     <Frame>
       <Heading title="Someone shared a secret with you">
-        {facts.password ? "It has a password, which they should have sent you another way." : "Reveal it when you're ready to read it."}
+        {facts.password ? "It has a password, which they should have sent you another way." : "Reveal it when you're ready for it."}
+        {facts.files > 0 && ` It has ${count(facts.files, "file")}, ${fileSize(facts.size)} in all.`}
       </Heading>
       <form className="space-y-3" onSubmit={submit}>
         {facts.last_view && (
           <p className="bg-warn/15 flex items-start gap-2.5 rounded-md px-3 py-2 text-[13px]">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-            <span>You can reveal it only once. It's destroyed as soon as you do, so be ready to keep what you need.</span>
+            <span>
+              {facts.files > 0
+                ? "You can reveal it only once, and then have 15 minutes to start downloading. Open it on the device where you want to keep the files."
+                : "You can reveal it only once. It's destroyed as soon as you do, so be ready to keep what you need."}
+            </span>
           </p>
         )}
         {facts.own && (
@@ -211,21 +219,46 @@ function Ready({
   );
 }
 
-function Revealed({ secret }: { secret: RevealedSecret }) {
+function Revealed({ secret }: { secret: Shown }) {
+  const now = useNow();
+  const left = secret.until - now;
+  const files = secret.files.length;
   return (
     <main className="mx-auto flex min-h-full w-full max-w-2xl flex-col justify-center p-4 sm:p-6">
       <div className="bg-card rounded-2xl border p-5 sm:p-8">
         <div className="mb-4 flex items-center gap-2.5">
-          <Leaf className={secret.destroyed ? "text-leaf-brown size-7" : "text-leaf-green size-7"} />
+          <Leaf className={secret.last_view ? "text-leaf-brown size-7" : "text-leaf-green size-7"} />
           <h1 className="text-lg font-semibold tracking-tight">The secret</h1>
         </div>
-        <SecretText text={secret.text} />
-        <div className="mt-4 flex flex-wrap items-center gap-3">
-          <CopyButton text={secret.text} primary />
-        </div>
+        {secret.text !== null && (
+          <>
+            <SecretText text={secret.text} />
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <CopyButton text={secret.text} primary />
+            </div>
+          </>
+        )}
+        {files > 0 && (
+          <div className="mt-5 space-y-2 first:mt-0">
+            <FileList
+              files={secret.files}
+              action={(f, n) =>
+                left > 0 && <DownloadLink href={`/api/link/views/${secret.view}/files/${n}`} name={f.name} />
+              }
+            />
+            <p className="text-muted-foreground text-[13px]">
+              {left > 0
+                ? `You can start downloading for another ${duration(left)}.`
+                : "The time to download is over."}
+              {left <= 0 && !secret.last_view && " Open the link again for more, which uses another view."}
+            </p>
+          </div>
+        )}
         <p role="status" className="text-muted-foreground mt-4 text-[13px]">
-          {secret.destroyed
-            ? "That was the last view, and the secret is destroyed. It's gone when you close or reload this page."
+          {secret.last_view
+            ? files > 0
+              ? "That was the last view. You can't get back here once you close or reload this page."
+              : "That was the last view, and the secret is destroyed. It's gone when you close or reload this page."
             : "It disappears when you close or reload this page."}
         </p>
       </div>

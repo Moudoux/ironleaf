@@ -4,9 +4,9 @@ import { Link } from "wouter";
 import { ErrorNote, Loading } from "@/components/Frame";
 import { Leaf } from "@/components/Leaf";
 import { Button } from "@/components/ui/button";
-import { isLive, leafColour, reasonText, timeLeft, useNow, useSecrets, viewsText } from "@/lib/secrets";
+import { endText, isLive, leafColour, timeLeft, useNow, useSecrets, viewsText } from "@/lib/secrets";
 import type { Secret, VaultState } from "@/lib/types";
-import { ago, cn } from "@/lib/utils";
+import { cn, count } from "@/lib/utils";
 
 /** The list of secrets. */
 export function Home({ vault }: { vault: VaultState }) {
@@ -39,7 +39,7 @@ function Secrets() {
   if (secrets.data.length === 0)
     return (
       <Empty title="Nothing shared yet" action={<Link href="/new">New secret</Link>}>
-        Write something down, choose how long it lives, and send the link. Your links work while your vault is unlocked:
+        Write something down or add files, choose how long it lives, and send the link. Your links work while your vault is unlocked:
         after the server restarts, unlock it again.
       </Empty>
     );
@@ -103,8 +103,8 @@ function List({ secrets, now }: { secrets: Secret[]; now: number }) {
                 </span>
                 <span className="text-muted-foreground block text-[13px]">
                   {live
-                    ? `${timeLeft(s, now)}, ${viewsText(s)}`
-                    : `${reasonText(s)} ${ago(s.destroyed_at ?? s.expires_at)}`}
+                    ? `${timeLeft(s, now)}, ${viewsText(s)}${s.files > 0 ? `, ${count(s.files, "file")}` : ""}`
+                    : endText(s, now)}
                 </span>
               </span>
               {live && s.has_password && (

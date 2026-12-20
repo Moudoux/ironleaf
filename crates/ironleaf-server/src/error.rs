@@ -23,6 +23,9 @@ pub enum AppError {
     Conflict(String),
     #[error("{0}")]
     TooManyRequests(String),
+    /// The server's disk is too full to take more (507).
+    #[error("{0}")]
+    DiskFull(String),
     /// The user's vault is locked or not set up yet (423).
     #[error("{}", match .0 {
         VaultState::Setup => "Set up your vault first.",
@@ -48,6 +51,7 @@ impl IntoResponse for AppError {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::DiskFull(_) => StatusCode::INSUFFICIENT_STORAGE,
             Self::Locked(state) => {
                 body["code"] = match state {
                     VaultState::Setup => "vault_setup".into(),
