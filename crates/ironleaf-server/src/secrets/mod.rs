@@ -9,10 +9,14 @@ mod file_tests;
 mod files;
 pub mod grants;
 pub mod links;
+#[cfg(test)]
+mod notify_tests;
 pub mod routes;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use files::Meta;
@@ -26,6 +30,7 @@ use crate::crypto::{
 };
 use crate::db::secrets::{self as rows, NewSecret, SealedFields};
 use crate::error::{AppError, AppResult};
+use crate::notify::Event;
 use crate::throttle::Attempts;
 use crate::vault;
 
@@ -40,6 +45,16 @@ const SALT_LEN: usize = 16;
 pub struct LinkPasswords {
     attempts: Attempts,
     argon: ArgonQueue,
+    /// Guesses that turned out wrong since the last right one. `attempts` also has
+    /// those that are still being checked.
+    wrong: Mutex<HashMap<i64, u32>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Guess {
+    Right,
+    /// This many since the last right one.
+    Wrong(u32),
 }
 
 impl LinkPasswords {
@@ -58,7 +73,7 @@ impl LinkPasswords {
         id: i64,
         password: Zeroizing<String>,
         verifier: &[u8],
-    ) -> AppResult<bool> {
+    ) -> AppResult<Guess> {
         self.attempts.begin(id)?;
         let bad = || AppError::Internal("bad stored password verifier".into());
         let (salt, rest) = verifier.split_at_checked(SALT_LEN).ok_or_else(bad)?;
@@ -70,9 +85,19 @@ impl LinkPasswords {
         let got = self.argon.run(password, salt.to_vec(), params).await?;
         let right = aws_lc_rs::constant_time::verify_slices_are_equal(got.as_ref(), hash).is_ok();
         if right {
-            self.attempts.clear(id);
+            self.forget(id);
+            return Ok(Guess::Right);
         }
-        Ok(right)
+        let mut wrong = self.wrong.lock().unwrap();
+        let n = wrong.entry(id).or_default();
+        *n = n.saturating_add(1);
+        Ok(Guess::Wrong(*n))
+    }
+
+    /// After a right guess, or once the secret is gone.
+    fn forget(&self, id: i64) {
+        self.attempts.clear(id);
+        self.wrong.lock().unwrap().remove(&id);
     }
 }
 
@@ -256,10 +281,18 @@ async fn list_files(st: &AppState, cek: &[u8; 32], id: i64) -> AppResult<Vec<Fil
 /// One pass of the sweeper. It only cleans up: what has expired or run out is
 /// refused without it.
 pub async fn sweep(st: &AppState, draft_ttl: i64) -> AppResult<()> {
-    for id in rows::sweep(&st.db, draft_ttl, &st.audit, |id| st.grants.busy(id)).await? {
-        tracing::info!(secret_id = id, "swept up a secret");
-        st.link_passwords.attempts.clear(id);
-        st.grants.end_secret(id);
+    // Together per owner: after a restart it may be many.
+    let mut expired: HashMap<i64, Vec<i64>> = HashMap::new();
+    for s in rows::sweep(&st.db, draft_ttl, &st.audit, |id| st.grants.busy(id)).await? {
+        tracing::info!(secret_id = s.id, "swept up a secret");
+        st.link_passwords.forget(s.id);
+        st.grants.end_secret(s.id);
+        if s.expired {
+            expired.entry(s.owner_id).or_default().push(s.id);
+        }
+    }
+    for (owner_id, ids) in expired {
+        st.notify.tell(owner_id, Event::Expired(ids));
     }
     st.grants.sweep();
     audit::reseal_leftovers(st).await?;

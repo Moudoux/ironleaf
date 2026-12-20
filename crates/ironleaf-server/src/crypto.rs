@@ -496,6 +496,12 @@ pub fn passkey_aad(user_id: i64, credential_id: &str) -> Vec<u8> {
     format!("ironleaf/v1/passkey/{user_id}/{credential_id}").into_bytes()
 }
 
+/// Additional data for a user's Switchboard token (sealed with the server key).
+/// The user is part of it, so a row moved to someone else doesn't open.
+pub fn notify_token_aad(user_id: i64) -> Vec<u8> {
+    format!("ironleaf/v1/notify-token/{user_id}").into_bytes()
+}
+
 /// Additional data for one of a secret's sealed fields: `cek`, `token`,
 /// `password` or `label`.
 pub fn secret_aad(secret_id: i64, field: &str) -> Vec<u8> {

@@ -4,7 +4,8 @@ Share secrets that destroy themselves. Self-hosted, for a home server.
 
 **Under construction.** You can share text and files: by link, with people who have an account or with chosen ones,
 for 5 minutes to 30 days, with a password and a view limit if you like. Each secret has a log of who opened and
-viewed it, which only its owner can read. Notifications come next. The design and the order it is built in are in [docs/PLAN.md](docs/PLAN.md).
+viewed it, which only its owner can read. [Switchboard](https://github.com/Moudoux/switchboard) can notify you of
+what happens to your secrets. The design and the order it is built in are in [docs/PLAN.md](docs/PLAN.md).
 
 ## What it protects, and what it doesn't
 
@@ -29,6 +30,11 @@ emails of everyone who has signed in, which every user can see when choosing who
 The log says who was signed in, and from which address and browser. What happens while your vault is locked is sealed
 with the server key until you next unlock it, so until then someone with the disk and that key could read it.
 
+Your Switchboard token is sealed with the server key as well, as it's needed while your vault is locked. Someone with
+the disk and that key could send you false notifications, but read nothing. Which notifications you want is readable.
+Notifications never hold a secret's contents, file names, link, password or visitors, and its label only if you turn
+that on.
+
 ## Configuration
 
 | Variable | Default | Purpose |
@@ -41,7 +47,8 @@ with the server key until you next unlock it, so until then someone with the dis
 | `IRONLEAF_OIDC_ISSUER` | required | The OpenID Connect provider people sign in with, such as Pocket ID |
 | `IRONLEAF_OIDC_CLIENT_ID` | required | The client made for Ironleaf there, with the callback `<public URL>/auth/callback` |
 | `IRONLEAF_OIDC_CLIENT_SECRET_FILE` | none | A file with the client's secret. Leave it out for a public client |
-| `IRONLEAF_OIDC_CA_FILE` | none | More root certificates (PEM) for the provider, such as a home network's CA |
+| `IRONLEAF_OIDC_CA_FILE` | none | More root certificates (PEM) for the provider and Switchboard, such as a home network's CA |
+| `IRONLEAF_SWITCHBOARD_URL` | none | The address of a Switchboard server, which turns on notifications. Every user sees it, and saves their own source token in Settings |
 | `IRONLEAF_MAX_SECRET_MB` | `100` | The most one secret may hold, text and files together. All sizes are in units of 1024, as in nginx |
 | `IRONLEAF_MAX_USER_MB` | `1024` | The most one user may store |
 | `IRONLEAF_MIN_FREE_GB` | `20` | Disk space that must stay free: new secrets are refused below it |

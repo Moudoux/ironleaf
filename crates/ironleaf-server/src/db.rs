@@ -1,8 +1,9 @@
 //! SQLite: connection setup, migrations, the server key check, and the queries
 //! for users, sessions and vaults. Those for secrets are in [`secrets`], and for
-//! their log in [`events`].
+//! their log in [`events`]. Notification settings are in [`notify`].
 
 pub mod events;
+pub mod notify;
 pub mod secrets;
 
 use std::path::Path;
@@ -23,6 +24,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (2, include_str!("../migrations/0002_sign_in_and_vault.sql")),
     (3, include_str!("../migrations/0003_secrets.sql")),
     (4, include_str!("../migrations/0004_events.sql")),
+    (5, include_str!("../migrations/0005_notify_settings.sql")),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -512,7 +514,8 @@ pub async fn remove_unlocker(db: &SqlitePool, user_id: i64, what: Removing<'_>) 
     Ok(Removal::Removed)
 }
 
-/// Erases the user's vault and everything its key protects. Returns the files of
+/// Erases the user's vault, everything its key protects and, as it's a fresh start,
+/// the Switchboard token and the choices of notifications. Returns the files of
 /// the blobs that went with it, for the caller to delete.
 pub async fn reset_vault(db: &SqlitePool, user_id: i64) -> Sql<Vec<String>> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
@@ -521,6 +524,7 @@ pub async fn reset_vault(db: &SqlitePool, user_id: i64) -> Sql<Vec<String>> {
         "DELETE FROM unlockers WHERE user_id = ?",
         "DELETE FROM passkeys WHERE user_id = ?",
         "DELETE FROM vaults WHERE user_id = ?",
+        "DELETE FROM notify_settings WHERE user_id = ?",
     ] {
         sqlx::query(sql).bind(user_id).execute(&mut *tx).await?;
     }

@@ -14,7 +14,11 @@ pids=()
 cleanup() {
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
   wait 2>/dev/null || true
-  rm -rf "$dir"
+  # Chrome's own processes may still be writing for a moment.
+  for _ in 1 2 3 4 5; do
+    rm -rf "$dir" 2>/dev/null && break
+    sleep 0.5
+  done
 }
 trap cleanup EXIT
 

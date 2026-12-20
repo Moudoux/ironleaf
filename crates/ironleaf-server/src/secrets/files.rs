@@ -31,7 +31,13 @@ use crate::error::{AppError, AppResult};
 use crate::vault;
 
 /// An upload that sends nothing for this long is given up.
-const IDLE: Duration = Duration::from_secs(60);
+const IDLE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
+/// The most an owner's own download may take, without a grant to say it.
+const OWNER_DOWNLOAD: Duration = if cfg!(test) {
+    Duration::from_secs(3)
+} else {
+    MAX_DOWNLOAD
+};
 /// How often a download nobody is reading checks whether it may go on.
 const CHECK_EVERY: Duration = Duration::from_secs(1);
 
@@ -244,7 +250,7 @@ pub async fn send(
         key: Arc::downgrade(&key),
         file: f.file,
         size,
-        until: Instant::now() + MAX_DOWNLOAD,
+        until: Instant::now() + OWNER_DOWNLOAD,
         running,
     };
     // One chunk waits while another is on its way out.

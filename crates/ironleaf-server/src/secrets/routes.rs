@@ -388,7 +388,7 @@ async fn revoke(
         .await?
         .ok_or(AppError::NotFound)?;
     st.blobs.remove(files).await;
-    st.link_passwords.attempts.clear(id);
+    st.link_passwords.forget(id);
     st.grants.end_secret(id);
     tracing::info!(user_id = uid, secret_id = id, "revoked a secret");
     Ok(StatusCode::NO_CONTENT)

@@ -1,6 +1,6 @@
 # Ironleaf: plan
 
-Status: **agreed 2026-12-20**, milestones 1 to 5 built. This file is the source of truth for the design;
+Status: **agreed 2026-12-20**, milestones 1 to 6 built. This file is the source of truth for the design;
 update it when a decision changes.
 
 Ironleaf is a small web app for sharing secrets (text and files) that destroy themselves. It runs
@@ -67,7 +67,8 @@ workers.
   downloads in progress stop at the next chunk.
 - **A replaced or removed way to unlock is gone from the disk too:** the WAL is emptied after each,
   so an old recovery code can't open an old copy of the key.
-- Resetting a vault destroys all of that user's secrets and audit logs.
+- Resetting a vault destroys all of that user's secrets and audit logs, and forgets their Switchboard token
+  and choice of notifications.
 - Someone who signs in only to view a secret is never sent through vault setup. Setup starts when
   they first create a secret or save the settings that need it.
 
@@ -107,7 +108,7 @@ Readable on disk without any key: who owns a secret, the times it was created, p
 and was destroyed, view counts and limits, who may view it, whether it has a password, the number
 and sizes of its files, and when audit events happened, which of them may be dropped (section 9) and
 which were recorded while the vault was locked. Events are padded, so their length doesn't tell what they
-are. The README carries this list.
+are. Also who has a Switchboard token, and which notifications they want. The README carries this list.
 
 ## 6. Links and viewing
 
@@ -252,21 +253,33 @@ Each event has the time, the visitor's name if signed in, their address and thei
 `IRONLEAF_SWITCHBOARD_URL` sets the server and turns the feature on. The web app shows it but can't
 change it. Each user saves their own source token under Settings, where they can send a test and
 see how the last notification went. The client is ported from Ferrofluid's `notify.rs`: `POST
-/api/v1/notify`, no redirects, retries after 2 and 8 seconds, and the LAN CA trusted.
+/api/v1/notify`, no redirects, retries after 2 and 8 seconds, and the LAN CA in `IRONLEAF_OIDC_CA_FILE`
+trusted. Only a 202 counts as sent. None of it needs an open vault, or any vault.
 
 | Notification | Default |
 |---|---|
 | **Someone is waiting**: a link was tried while your vault is locked (at most hourly per secret) | On |
 | A secret was viewed | On |
-| A secret was destroyed by its last view | On |
-| Repeated wrong passwords | On |
+| A secret was destroyed by its last view (instead of "viewed") | On |
+| Repeated wrong passwords: 5 since the last right one, then at most hourly per secret | On |
 | A secret expired | Off |
 | Your vault was opened with the recovery code | On |
 
-- They are about the events of section 9, which all pass through `Audit::record`, also while the vault is
-  locked. Send only after the transaction is committed. Merged repeats go through `Audit::note`.
-- Notifications never hold contents, file names, links or passwords. Including the label is a
-  setting, off by default, and it can't be included while the vault is locked.
+- **`Notifier::tell` is called only after the commit**, and only starts a task, so nobody waits for Switchboard
+  and nothing fails with it. At most 128 are on their way at once; more are dropped.
+- **A last view is one notification**, at the view, also if files stay until their downloads end. With its
+  switch off it is an ordinary view.
+- **Owners aren't told of what they do themselves** through a link: viewing, waiting or guessing.
+- Someone who may not view a secret, or has yet to sign in, isn't waiting.
+- What expired at once, as after a restart, is one notification per owner.
+- If a notification that is sent at most hourly fails, the next try may come after 5 minutes. After a timeout
+  Switchboard may have it already, and then gets it twice.
+- Notifications never hold contents, file names, links to share, passwords or visitors, not even their names:
+  Switchboard keeps them for 30 days and passes them on. They link to the owner's own page of the secret.
+- Including the label is a setting, off by default. It can't be included while the vault is locked, not
+  even in a retry of one composed before.
+- How the last one went is only in memory, for the token it was sent with.
+- What fails is logged without Switchboard's answer, the label or the token.
 - **The token is sealed with the server key, not the DEK as in Ferrofluid.** Otherwise the most
   useful notification, "someone is waiting", could never be sent. Someone with the disk and server
   key could then send you fake Ironleaf notifications, but read nothing.
@@ -346,7 +359,8 @@ unlock, settings. The viewer page must work well on a phone, where most links wi
    on the screens for creating, details and viewing. Version 0.2.0.
 5. **Audit log: built 2026-12-20**, including events while locked, under the details on a secret's page.
    Version 0.3.0.
-6. **Switchboard.**
+6. **Switchboard: built 2026-12-20**, with its section in Settings. Not yet tried against the real one.
+   Version 0.4.0.
 7. **Polish:** leaf animations, phone layout, README, arm64 image, hand-off.
 
 Tests that matter most, each shown to fail without the protection it tests:
@@ -364,6 +378,8 @@ Tests that matter most, each shown to fail without the protection it tests:
 - Files with chunks swapped, dropped or cut short are refused.
 - Uploads at once can't pass the quota, and one that ends early leaves neither a row nor a file.
 - A grant opens only its own view's files, for 15 minutes, and a last view's files go when it ends.
+- Nothing is sent to Switchboard for what wasn't committed, and a Switchboard that hangs, fails or redirects
+  delays nothing and gets the token at no other address. The marker test covers all that it is sent.
 - The link survives a full sign-in through a mock provider, and files arrive whole, in a real browser
   (`just e2e`, which needs Chrome and so isn't part of CI).
 
@@ -377,7 +393,8 @@ Nothing is deployed from this project. The changes to make there:
 3. **Pocket ID client** with the callback `https://ironleaf.devops.lan/auth/callback` and PKCE.
    Its allowed groups decide who can use Ironleaf.
 4. **Stack** `stacks/ironleaf`, modelled on Ferrofluid's: own `ironleaf` network, hardening block,
-   `IRONLEAF_SWITCHBOARD_URL: https://notifications.devops.lan`, and `IRONLEAF_TAILNET_ADDRESS` as the
+   `IRONLEAF_SWITCHBOARD_URL: https://notifications.devops.lan` (`IRONLEAF_OIDC_CA_FILE` covers its
+   certificate too, and the container has to reach it), and `IRONLEAF_TAILNET_ADDRESS` as the
    address that nginx sees the tailnet's devices come from.
 5. **nginx site** with `client_max_body_size 101m`, `proxy_request_buffering off` and
    `proxy_buffering off`, so nginx never writes plaintext to disk. Plus its `include`, the network
@@ -409,3 +426,8 @@ All on 2026-12-20:
 8. A download is recorded when it starts, with its file's number and not its name.
 9. Openings are merged like refusals and wrong passwords.
 10. A full log drops its oldest noise, never reveals, downloads or what the owner did.
+11. A vault reset forgets the Switchboard token and the choice of notifications.
+12. A last view is one notification, sent at the view.
+13. Wrong passwords are told from the 5th on, then at most hourly.
+14. Owners aren't notified of their own views.
+15. Notifications never say who viewed a secret.

@@ -511,6 +511,17 @@ pub async fn is_viewer(db: &SqlitePool, secret_id: i64, user_id: i64) -> Sql<boo
     .await
 }
 
+/// A published secret's label, sealed, if it has one. It outlives the secret.
+pub async fn label(db: &SqlitePool, owner_id: i64, id: i64) -> Sql<Option<Vec<u8>>> {
+    let label: Option<Option<Vec<u8>>> =
+        sqlx::query_scalar("SELECT label FROM secrets WHERE id = ? AND owner_id = ?")
+            .bind(id)
+            .bind(owner_id)
+            .fetch_optional(db)
+            .await?;
+    Ok(label.flatten())
+}
+
 /// The text's blob, if it has a text: its row ID, file name and size.
 pub async fn text_blob(db: &SqlitePool, secret_id: i64) -> Sql<Option<(i64, String, i64)>> {
     sqlx::query_as("SELECT id, file, size FROM blobs WHERE secret_id = ? AND kind = 'text'")
@@ -693,19 +704,28 @@ pub(super) async fn delete_all(tx: &mut SqliteConnection, owner_id: i64) -> Sql<
     Ok(files)
 }
 
+/// What [`sweep`] destroyed or deleted.
+pub struct Swept {
+    pub id: i64,
+    pub owner_id: i64,
+    /// Its time was up. Not for a draft, for what had its last view, or for what
+    /// was destroyed long ago.
+    pub expired: bool,
+}
+
 /// Destroys what expired, and what had its last view unless `busy` says that its
 /// files may still be fetched. Deletes drafts older than `draft_ttl` and what was
-/// destroyed 90 days ago. Returns the IDs destroyed or deleted.
+/// destroyed 90 days ago.
 pub async fn sweep(
     db: &SqlitePool,
     draft_ttl: i64,
     audit: &Audit,
     busy: impl Fn(i64) -> bool,
-) -> AppResult<Vec<i64>> {
+) -> AppResult<Vec<Swept>> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let t = now();
-    let mut over: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
-        "SELECT id, state, expires_at FROM secrets
+    let mut over: Vec<(i64, String, Option<i64>, i64)> = sqlx::query_as(
+        "SELECT id, state, expires_at, owner_id FROM secrets
          WHERE state = 'closing' OR (state = 'live' AND expires_at <= ?)
                OR (state = 'draft' AND created_at <= ?)
                OR (state = 'destroyed' AND destroyed_at <= ?)",
@@ -717,8 +737,8 @@ pub async fn sweep(
     .await?;
     // Asked under the write lock: a grant is there before the view that makes its
     // secret `closing` is committed.
-    over.retain(|(id, state, end)| state != "closing" || *end <= Some(t) || !busy(*id));
-    for (id, state, _) in &over {
+    over.retain(|(id, state, end, _)| state != "closing" || *end <= Some(t) || !busy(*id));
+    for (id, state, ..) in &over {
         // Their files are deleted with the others that no row names.
         match state.as_str() {
             "draft" | "destroyed" => delete(&mut tx, *id).await?,
@@ -728,7 +748,12 @@ pub async fn sweep(
     tx.commit().await?;
     // Also when nothing was: an earlier call may have left some behind.
     empty_wal(db).await;
-    Ok(over.into_iter().map(|(id, ..)| id).collect())
+    let swept = |(id, state, _, owner_id)| Swept {
+        id,
+        owner_id,
+        expired: state == "live",
+    };
+    Ok(over.into_iter().map(swept).collect())
 }
 
 pub async fn blob_files(db: &SqlitePool) -> Sql<Vec<String>> {

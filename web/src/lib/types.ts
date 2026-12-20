@@ -61,6 +61,30 @@ export interface Ceremony {
   options: { publicKey: unknown };
 }
 
+// notify.rs
+
+/** Which notifications are sent, and `label`: whether they say which secret. */
+export interface NotifySwitches {
+  waiting: boolean;
+  viewed: boolean;
+  last_view: boolean;
+  wrong_passwords: boolean;
+  expired: boolean;
+  recovery: boolean;
+  label: boolean;
+}
+
+/** `GET` and `PATCH /api/settings/notifications` */
+export interface NotifySettings {
+  /** Where Switchboard is. Null: this server has no notifications. */
+  url: string | null;
+  /** One is saved. It's never shown again. */
+  token: boolean;
+  switches: NotifySwitches;
+  /** How the last one went. Null if none was sent with this token since the server started. */
+  last: { at: number; error: string | null } | null;
+}
+
 // secrets/routes.rs
 
 export type Access = "link" | "users" | "chosen";

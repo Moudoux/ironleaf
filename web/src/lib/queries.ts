@@ -3,7 +3,7 @@ import { MutationCache, QueryCache, QueryClient, useMutation, useQuery, useQuery
 import { api, isLocked, isNotFound, isUnauthorized } from "./api";
 import type { Device, Me } from "./types";
 
-export const keys = { me: ["me"], vault: ["vault"], devices: ["devices"], secrets: ["secrets"], people: ["people"], limits: ["limits"] } as const;
+export const keys = { me: ["me"], vault: ["vault"], devices: ["devices"], secrets: ["secrets"], people: ["people"], limits: ["limits"], notify: ["notify"] } as const;
 
 export function makeQueryClient() {
   // The session ended or the vault was locked (in another tab, or by a restart):

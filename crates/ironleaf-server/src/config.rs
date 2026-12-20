@@ -30,9 +30,6 @@ pub struct OidcConfig {
     pub client_id: String,
     /// Unset for a public client, which has only PKCE.
     pub client_secret: Option<ClientSecret>,
-    /// More root certificates (PEM) for the issuer, such as a LAN CA, besides
-    /// the system's.
-    pub ca_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +43,11 @@ pub struct Config {
     pub master_key_file: PathBuf,
     /// Only unset in dev mode, which can sign in without a provider.
     pub oidc: Option<OidcConfig>,
+    /// More root certificates (PEM) for the provider and for Switchboard, such as
+    /// a LAN CA, besides the system's.
+    pub ca_file: Option<PathBuf>,
+    /// Where Switchboard is, without a trailing slash. Unset: no notifications.
+    pub switchboard_url: Option<String>,
     /// Reverse proxies whose `X-Forwarded-For` is believed.
     pub trusted_proxies: TrustedProxies,
     /// Where every device on the tailnet seems to come from, which the audit log
@@ -76,12 +78,14 @@ const PUBLIC_URL: &str = "IRONLEAF_PUBLIC_URL";
 const ISSUER: &str = "IRONLEAF_OIDC_ISSUER";
 const CLIENT_ID: &str = "IRONLEAF_OIDC_CLIENT_ID";
 const CLIENT_SECRET_FILE: &str = "IRONLEAF_OIDC_CLIENT_SECRET_FILE";
+const SWITCHBOARD_URL: &str = "IRONLEAF_SWITCHBOARD_URL";
 const TRUSTED_PROXIES: &str = "IRONLEAF_TRUSTED_PROXIES";
 const TAILNET_ADDRESS: &str = "IRONLEAF_TAILNET_ADDRESS";
 const MAX_SECRET: &str = "IRONLEAF_MAX_SECRET_MB";
 const MAX_USER: &str = "IRONLEAF_MAX_USER_MB";
 const MIN_FREE: &str = "IRONLEAF_MIN_FREE_GB";
 const DEV: &str = "IRONLEAF_DEV";
+pub const CA_FILE: &str = "IRONLEAF_OIDC_CA_FILE";
 
 /// Units of 1024, as nginx counts in `client_max_body_size`.
 pub const MB: u64 = 1024 * 1024;
@@ -120,7 +124,6 @@ impl Config {
                 client_secret: var(CLIENT_SECRET_FILE)
                     .map(|path| read_client_secret(&path))
                     .transpose()?,
-                ca_file: var("IRONLEAF_OIDC_CA_FILE").map(PathBuf::from),
             }),
         };
         let max_secret = parse_size(MAX_SECRET, var(MAX_SECRET), 100, 1, MB)?;
@@ -136,6 +139,11 @@ impl Config {
             listen: parse_listen(var(LISTEN))?,
             public_url,
             oidc,
+            ca_file: var(CA_FILE).map(PathBuf::from),
+            switchboard_url: var(SWITCHBOARD_URL)
+                .map(|u| parse_switchboard_url(&u))
+                .transpose()
+                .map_err(|e| ConfigError::Invalid(SWITCHBOARD_URL, e.into()))?,
             trusted_proxies: TrustedProxies::parse(&var(TRUSTED_PROXIES).unwrap_or_default())
                 .map_err(|e| ConfigError::Invalid(TRUSTED_PROXIES, e))?,
             tailnet_address: var(TAILNET_ADDRESS)
@@ -195,6 +203,23 @@ fn parse_issuer(u: &str) -> Result<String, &'static str> {
     if !local && u.strip_prefix("https://").is_none_or(str::is_empty) {
         return Err("must start with https://");
     }
+    Ok(u.to_owned())
+}
+
+/// A base URL, perhaps with a path. http too, for one on the same Docker network.
+/// Nothing in it may be secret: every user sees it.
+fn parse_switchboard_url(u: &str) -> Result<String, &'static str> {
+    let plain = "must be a plain address, such as https://switchboard.example.com";
+    let u = u.trim().trim_end_matches('/');
+    let rest = u
+        .strip_prefix("https://")
+        .or_else(|| u.strip_prefix("http://"))
+        .ok_or("must start with https:// or http://")?;
+    let odd = |c: char| matches!(c, '?' | '#' | '@' | '\\') || c.is_whitespace() || c.is_control();
+    if rest.is_empty() || rest.starts_with(['/', ':']) || rest.contains(odd) {
+        return Err(plain);
+    }
+    reqwest::Url::parse(u).map_err(|_| plain)?;
     Ok(u.to_owned())
 }
 
@@ -461,6 +486,55 @@ mod tests {
         assert!(!format!("{c:?}").contains("hush"));
         let secret = c.oidc.unwrap().client_secret.unwrap();
         assert_eq!(secret.expose(), "hush");
+    }
+
+    #[test]
+    fn switchboard_is_a_plain_address() {
+        let url = |v| config(&[URL, (SWITCHBOARD_URL, v)]).map(|c| c.switchboard_url);
+        assert_eq!(url(""), Ok(None));
+        for (ok, want) in [
+            (
+                " https://notify.example.lan/ ",
+                "https://notify.example.lan",
+            ),
+            ("http://switchboard:8080", "http://switchboard:8080"),
+            ("http://host/prefix/", "http://host/prefix"),
+        ] {
+            assert_eq!(url(ok), Ok(Some(want.to_owned())));
+        }
+        for bad in [
+            "switchboard:8080",
+            "ftp://host",
+            "http://",
+            "http:///path",
+            "http://:80",
+            "http://user:pw@host",
+            "http://host?x=1",
+            "http://host#x",
+            "http://ho st",
+            "http://host:port",
+        ] {
+            let e = url(bad).unwrap_err();
+            assert!(
+                matches!(e, ConfigError::Invalid(SWITCHBOARD_URL, _)),
+                "{bad}"
+            );
+        }
+    }
+
+    /// Switchboard needs it too, and dev mode may have no provider.
+    #[test]
+    fn the_ca_does_not_need_a_provider() {
+        let vars = [
+            LOCAL,
+            (DEV, "1"),
+            (ISSUER, ""),
+            (CLIENT_ID, ""),
+            (CA_FILE, "/ca.pem"),
+        ];
+        let c = config(&vars).unwrap();
+        assert!(c.oidc.is_none());
+        assert_eq!(c.ca_file, Some(PathBuf::from("/ca.pem")));
     }
 
     #[test]

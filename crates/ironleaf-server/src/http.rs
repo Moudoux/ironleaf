@@ -11,7 +11,7 @@ use axum::routing::{any, get};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::error::AppError;
-use crate::{AppState, auth, secrets, vault};
+use crate::{AppState, auth, notify, secrets, vault};
 
 /// Inline styles stay allowed because Radix inserts `<style>` elements.
 /// Nothing may be framed, and nothing frames us.
@@ -28,6 +28,7 @@ pub fn app(st: AppState) -> Router {
         .merge(vault::routes::routes())
         .merge(secrets::routes::routes())
         .merge(secrets::links::routes(&st))
+        .merge(notify::routes())
         // Unknown API paths must not answer with the web app.
         .route("/api/{*rest}", any(not_found))
         .route("/auth/{*rest}", any(not_found))

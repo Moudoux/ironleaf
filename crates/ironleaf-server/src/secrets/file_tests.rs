@@ -849,3 +849,50 @@ async fn files_need_the_vault() {
     let (s, ..) = get(&h, &format!("/api/secrets/{shared}/files/0"), &nobody).await;
     assert_eq!(s, StatusCode::LOCKED, "set up first");
 }
+
+// --- Time limits ---------------------------------------------------------------
+
+/// An upload that sends nothing for a while is over, and leaves nothing. Both limits
+/// here are 3 seconds in tests.
+#[tokio::test]
+async fn a_silent_upload_ends() {
+    let h = harness().await;
+    let me = sign_in_unlocked(&h, "alice").await;
+    let data = bytes(3 * CHUNK);
+    let id = draft(&h, &me, &[data.len()], json!({})).await;
+    let (tx, upload_task) = slow_upload(&h, &me, id, 0);
+    for piece in data[..2 * CHUNK].chunks(CHUNK) {
+        // Slow isn't silent.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!upload_task.is_finished());
+        tx.send(Bytes::copy_from_slice(piece)).await.unwrap();
+    }
+    let ended = tokio::time::timeout(Duration::from_secs(10), upload_task).await;
+    let status = ended.expect("it was given up").unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(blob_files(&h), 1, "only the text");
+    assert_eq!(
+        upload(&h, &me, id, 0, data).await,
+        StatusCode::NO_CONTENT,
+        "it can be sent again"
+    );
+}
+
+/// Owners have no grant that ends, so their downloads have a limit of their own.
+#[tokio::test]
+async fn an_owners_download_has_a_time_limit() {
+    let h = harness().await;
+    let me = sign_in_unlocked(&h, "alice").await;
+    let data = bytes(8 * CHUNK);
+    let (id, _) = share_files(&h, &me, std::slice::from_ref(&data), json!({})).await;
+    let uri = format!("/api/secrets/{id}/files/0");
+    for (pause, whole) in [(1, true), (4, false)] {
+        let (s, _, mut body) = get(&h, &uri, &me).await;
+        assert_eq!(s, StatusCode::OK);
+        let first = body.next().await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_secs(pause)).await;
+        let (got, ended) = rest(body).await;
+        assert_eq!(ended, whole, "after {pause} seconds");
+        assert_eq!(first.len() + got.len() == data.len(), whole);
+    }
+}

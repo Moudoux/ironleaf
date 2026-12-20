@@ -493,7 +493,6 @@ pub(crate) mod tests {
             issuer: ISS.into(),
             client_id: AUD.into(),
             client_secret: None,
-            ca_file: None,
         }
     }
 

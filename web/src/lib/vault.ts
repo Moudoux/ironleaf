@@ -41,6 +41,8 @@ export function useVaultAction<R = unknown>(onDone?: (result: R) => void) {
       Promise.all([
         qc.invalidateQueries({ queryKey: keys.me }),
         qc.invalidateQueries({ queryKey: keys.vault }),
+        // A reset forgets these, and a recovery code is told of.
+        qc.invalidateQueries({ queryKey: keys.notify }),
       ]),
   });
 }

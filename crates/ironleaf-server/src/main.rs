@@ -8,6 +8,7 @@ mod crypto;
 mod db;
 mod error;
 mod http;
+mod notify;
 mod secrets;
 mod sql_limit;
 #[cfg(test)]
@@ -23,8 +24,9 @@ use std::time::{Duration, Instant};
 
 use crate::auth::oidc::Oidc;
 use crate::blobs::Blobs;
-use crate::config::{Config, OidcConfig};
+use crate::config::Config;
 use crate::crypto::MasterKey;
+use crate::notify::Notifier;
 use crate::secrets::LinkPasswords;
 use crate::secrets::audit::Audit;
 use crate::secrets::grants::Grants;
@@ -58,6 +60,8 @@ pub struct AppState {
     /// Views whose files may still be downloaded.
     pub grants: Arc<Grants>,
     pub blobs: Blobs,
+    /// Sends notifications to Switchboard.
+    pub notify: Arc<Notifier>,
 }
 
 fn main() -> ExitCode {
@@ -137,8 +141,16 @@ async fn serve() -> Result {
     if !cfg.web_dir.join("index.html").is_file() {
         tracing::warn!(dir = %cfg.web_dir.display(), "no web app here; build it with `just web-build`");
     }
+    let roots = match &cfg.ca_file {
+        Some(path) => ca_certificates(path)
+            .map_err(|e| format!("{} ({}): {e}", config::CA_FILE, path.display()))?,
+        None => Vec::new(),
+    };
     let oidc = match &cfg.oidc {
-        Some(c) => Some(Arc::new(oidc_client(c, &cfg.public_url)?)),
+        Some(c) => {
+            let http = http_client(&roots, Duration::from_secs(20))?;
+            Some(Arc::new(Oidc::new(http, c.clone(), &cfg.public_url)))
+        }
         None => None,
     };
     if cfg.dev {
@@ -146,8 +158,16 @@ async fn serve() -> Result {
     }
     let cfg = Arc::new(cfg);
     let (key, vaults) = (Arc::new(key), Arc::new(Vaults::new(&cfg)?));
+    let notify = Notifier::new(
+        db.clone(),
+        key.clone(),
+        vaults.clone(),
+        http_client(&roots, notify::TIMEOUT)?,
+        &cfg,
+    );
     let state = AppState {
         db: db.clone(),
+        notify: Arc::new(notify),
         audit: Arc::new(Audit::new(key.clone(), vaults.clone())),
         key,
         vaults,
@@ -190,22 +210,20 @@ async fn serve() -> Result {
     Ok(())
 }
 
-/// It never follows redirects, so a code or the client secret can't be sent
-/// anywhere but the provider's own endpoints.
-fn oidc_client(cfg: &OidcConfig, public_url: &str) -> Result<Oidc> {
+/// For the provider and for Switchboard. It never follows redirects, so a code, the
+/// client secret or a user's token can't be sent anywhere but where it belongs.
+pub fn http_client(
+    roots: &[reqwest::Certificate],
+    timeout: Duration,
+) -> reqwest::Result<reqwest::Client> {
     install_tls_provider();
-    let roots = match &cfg.ca_file {
-        Some(path) => ca_certificates(path)
-            .map_err(|e| format!("IRONLEAF_OIDC_CA_FILE ({}): {e}", path.display()))?,
-        None => Vec::new(),
-    };
-    let http = reqwest::Client::builder()
+    reqwest::Client::builder()
         .user_agent(concat!("ironleaf/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .tls_certs_merge(roots)
-        .build()?;
-    Ok(Oidc::new(http, cfg.clone(), public_url))
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(timeout)
+        .tls_certs_merge(roots.iter().cloned())
+        .build()
 }
 
 fn ca_certificates(path: &Path) -> Result<Vec<reqwest::Certificate>> {

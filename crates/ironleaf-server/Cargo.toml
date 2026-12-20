@@ -45,4 +45,6 @@ zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 tempfile = { version = "3.27.0", default-features = false }
+# A Switchboard behind a private CA. Already in the tree via reqwest.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }

@@ -11,6 +11,7 @@ use super::audit_tests::{Client, log as read_log};
 use super::file_tests::{slow_upload, until_stored};
 use super::*;
 use crate::auth::CSRF_HEADER;
+use crate::notify::fake::{Answer, TOKEN, connected, set};
 use crate::tests::{
     Harness, PASSPHRASE, PUBLIC_URL, call, harness, harness_with, post_json, send, send_json,
     sign_in, sign_in_unlocked, unlock, user_id,
@@ -794,12 +795,18 @@ pub(super) fn everything_stored(h: &Harness) -> Vec<u8> {
 }
 
 /// PLAN §14: a known marker in everything that is private appears nowhere on
-/// disk or in the logs, at any level.
+/// disk or in the logs, at any level, nor in what is sent to Switchboard.
 #[tokio::test]
 async fn no_plaintext_is_ever_stored_or_logged() {
     let log = capture_log();
-    let h = harness().await;
+    let (h, switchboard) = connected().await;
     let me = sign_in_unlocked(&h, "alice").await;
+    set(
+        &h,
+        &me,
+        json!({ "token": TOKEN, "switches": { "expired": true } }),
+    )
+    .await;
     let text = "MARKER-text ".repeat(20_000);
     let contents = "MARKER-contents ".repeat(20_000);
     let options = json!({
@@ -857,7 +864,8 @@ async fn no_plaintext_is_ever_stored_or_logged() {
         token.as_bytes(),
         b"203.0.113.77",
         b"Edge on ChromeOS",
-        b"wrong_password",
+        // As in an event: the schema has a column that starts with it.
+        b"\"wrong_password\"",
     ];
     let stored = everything_stored(&h);
     for private in seen {
@@ -878,15 +886,41 @@ async fn no_plaintext_is_ever_stored_or_logged() {
     }
     while visitor.open("no such link").await != StatusCode::TOO_MANY_REQUESTS {}
 
+    // Everything Switchboard was sent, and it was something of each kind.
+    let guess = async || reveal(&h, "", &token, Some("MARKER-guess")).await.0;
+    for _ in 0..5 {
+        assert_eq!(guess().await, StatusCode::BAD_REQUEST);
+    }
+    let (_, gone) = share(&h, &me, json!({ "label": "MARKER-2", "view_limit": 1 })).await;
+    reveal(&h, "", &gone, None).await;
+    // As if the wait after five guesses were over.
+    h.state.link_passwords.attempts.clear(id);
+    switchboard.answers(Answer::Status(400));
+    let (s, _) = reveal(&h, "", &token, Some("MARKER-password")).await;
+    assert_eq!(s, StatusCode::OK);
+    let sent = switchboard.take(6).await;
+    let of = |kind: &str| sent.iter().any(|g| g.json["data"]["event"] == kind);
+    assert!(of("viewed") && of("last-view") && of("waiting") && of("wrong-passwords"));
+    for g in &sent {
+        assert!(has(&g.raw, TOKEN.as_bytes()), "all of it is searched");
+        for private in seen[..4].iter().chain(&[gone.as_bytes(), b"vera", b"Edge"]) {
+            assert!(!has(&g.raw, private), "{}", g.json);
+        }
+    }
+
     for when in ["live", "revoked"] {
         let stored = everything_stored(&h);
         // What is readable on disk is found, so the search works.
         assert!(has(&stored, b"alice@example.test"), "{when}");
         let log = log.0.lock().unwrap().clone();
-        for said in ["published a secret", "throttled a link"] {
+        for said in [
+            "published a secret",
+            "throttled a link",
+            "a notification was not sent",
+        ] {
             assert!(has(&log, said.as_bytes()), "{said}, {when}");
         }
-        for private in seen {
+        for private in seen.into_iter().chain([TOKEN.as_bytes()]) {
             assert!(!has(&stored, private), "on disk while {when}");
             assert!(!has(&log, private), "in the log while {when}");
         }

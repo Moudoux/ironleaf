@@ -10,8 +10,9 @@ changing anything, and update it when a decision changes. Its §14 says what is 
   `config.rs` (`IRONLEAF_*`), `http.rs` (router, headers, web app), `auth/` (OIDC, sessions, CSRF
   header), `vault/` (data keys, unlocking), `secrets/` (`routes.rs` for owners, `links.rs` for
   visitors, `files.rs` for streaming files in and out, `grants.rs` for who may download, sealing and the
-  sweeper, `audit.rs` for each secret's log), `blobs.rs` (sealed contents on disk), `throttle.rs` (request and
-  guess limits, client address), `db.rs`, `db/secrets.rs` and `db/events.rs` (SQLite, migrations, all queries),
+  sweeper, `audit.rs` for each secret's log), `blobs.rs` (sealed contents on disk), `notify.rs` (Switchboard:
+  client, settings, what is said; `notify/fake.rs` is a Switchboard for tests), `throttle.rs` (request and
+  guess limits, client address), `db.rs`, `db/secrets.rs`, `db/events.rs` and `db/notify.rs` (SQLite, migrations, all queries),
   `crypto.rs` (sealing, key derivation), `sql_limit.rs` (time
   limit per statement). `tests.rs` has the harness for tests through the API.
 - `scripts/e2e/`: tests in a real Chrome. `cdp.mjs` drives it with real mouse events; `run.sh` gives any
@@ -44,6 +45,8 @@ The full list is in `docs/PLAN.md` §2. The ones easiest to break by accident:
 - **Nothing sealed with the server key stays on disk after an unlock.**
 - **A last view with files goes to `closing`**, and the sweeper waits for its grant.
 - **Uploads and downloads never hold the transition lock**: they ask for the key again at every chunk.
+- **`Notifier::tell` comes after the commit** and is never awaited for Switchboard. Nothing private goes in a
+  notification; the label only by choice, and only while the vault is open.
 - **Write transactions start with `BEGIN IMMEDIATE`.**
 - **Nothing extends a secret's life** past 30 days or loosens its rules.
 

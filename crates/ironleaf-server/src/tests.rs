@@ -14,6 +14,7 @@ use crate::auth::oidc::tests::{Fake, TestKey, claims, live, serve};
 use crate::blobs::Blobs;
 use crate::config::{Config, MB};
 use crate::crypto::MasterKey;
+use crate::notify::Notifier;
 use crate::secrets::audit::Audit;
 use crate::throttle::{Limit, RateLimiter};
 use crate::vault::Vaults;
@@ -43,6 +44,8 @@ pub async fn harness_with(change: impl FnOnce(&mut AppState)) -> Harness {
         web_dir: dir.path().into(),
         master_key_file: dir.path().join("unused"),
         oidc: None,
+        ca_file: None,
+        switchboard_url: None,
         trusted_proxies: Default::default(),
         tailnet_address: None,
         max_secret: 100 * MB,
@@ -53,8 +56,11 @@ pub async fn harness_with(change: impl FnOnce(&mut AppState)) -> Harness {
     let key = MasterKey::for_tests(3);
     let db = db::open(&cfg.db_path(), &key).await.unwrap();
     let (key, vaults) = (Arc::new(key), Arc::new(Vaults::new(&cfg).unwrap()));
+    let http = crate::http_client(&[], crate::notify::TIMEOUT).unwrap();
+    let notify = Notifier::new(db.clone(), key.clone(), vaults.clone(), http, &cfg);
     let mut state = AppState {
         db,
+        notify: Arc::new(notify),
         audit: Arc::new(Audit::new(key.clone(), vaults.clone())),
         key,
         vaults,
@@ -196,6 +202,9 @@ async fn the_api_needs_a_session() {
             ("PUT", "/api/secrets/1/files/0"),
             ("GET", "/api/secrets/1/files/0"),
             ("GET", "/api/limits"),
+            ("GET", "/api/settings/notifications"),
+            ("PATCH", "/api/settings/notifications"),
+            ("POST", "/api/settings/notifications/test"),
             ("GET", "/api/people"),
             ("POST", "/api/vault/lock"),
             ("POST", "/auth/logout"),

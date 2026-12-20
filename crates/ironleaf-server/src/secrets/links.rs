@@ -13,11 +13,13 @@ use zeroize::Zeroizing;
 
 use super::audit::{Kind, Who};
 use super::grants::{GRANT, NewGrant};
-use super::{FileInfo, files, list_files, open_cek, open_field_bytes, read_text};
+use super::{FileInfo, Guess, files, list_files, open_cek, open_field_bytes, read_text};
+use crate::AppState;
 use crate::auth;
 use crate::db::secrets::{self as rows, Linked};
 use crate::error::{AppError, AppResult};
-use crate::{AppState, throttle};
+use crate::notify::Event;
+use crate::throttle::{self, FREE_ATTEMPTS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +37,23 @@ async fn find(st: &AppState, token: &str) -> AppResult<Linked> {
     rows::by_token(&st.db, &auth::hash(token))
         .await?
         .ok_or(AppError::NotFound)
+}
+
+/// Records noise, and tells the owner if it's someone else whom their locked vault
+/// keeps waiting.
+async fn note(st: &AppState, s: &Linked, kind: Kind, who: &Who) -> AppResult<()> {
+    let waiting = kind == Kind::Locked && !is_owner(s, who);
+    let recorded = st.audit.note(&st.db, s.owner_id, s.id, kind, who).await?;
+    // Not if the secret ended meanwhile.
+    if recorded && waiting {
+        st.notify.tell(s.owner_id, Event::Waiting(s.id));
+    }
+    Ok(())
+}
+
+/// Owners aren't told of what they do themselves.
+fn is_owner(s: &Linked, who: &Who) -> bool {
+    who.user_id() == Some(s.owner_id)
 }
 
 /// Who may view, and then whether anything can be opened at all.
@@ -95,7 +114,7 @@ async fn open(
         Status::Refused => Kind::Refused,
         Status::Locked => Kind::Locked,
     };
-    st.audit.note(&st.db, s.owner_id, s.id, kind, &who).await?;
+    note(&st, &s, kind, &who).await?;
     let files = rows::files(&st.db, s.id).await?.len();
     let facts = matches!(status, Status::Ready | Status::Locked).then(|| Facts {
         expires_at: s.expires_at,
@@ -103,7 +122,7 @@ async fn open(
         last_view: s.view_limit.is_some_and(|n| n - s.views <= 1),
         files,
         size: s.size,
-        own: who.user_id() == Some(s.owner_id),
+        own: is_owner(&s, &who),
     });
     Ok(Json(Opened { status, facts }))
 }
@@ -166,7 +185,7 @@ async fn reveal(
         Err(AppError::OwnerLocked) => Kind::Locked,
         _ => return shown,
     };
-    st.audit.note(&st.db, s.owner_id, s.id, kind, &who).await?;
+    note(&st, &s, kind, &who).await?;
     shown
 }
 
@@ -190,11 +209,16 @@ async fn show(
         let guess = password
             .filter(|p| !p.is_empty() && p.len() <= 1024)
             .ok_or_else(|| AppError::BadRequest("Type the password.".into()))?;
-        if !st.link_passwords.check(s.id, guess, &verifier).await? {
+        if let Guess::Wrong(n) = st.link_passwords.check(s.id, guess, &verifier).await? {
             tracing::info!(secret_id = s.id, "wrong password for a link");
-            st.audit
+            let recorded = st
+                .audit
                 .note(&st.db, s.owner_id, s.id, Kind::WrongPassword, who)
                 .await?;
+            // From where on they are spaced out.
+            if recorded && n >= FREE_ATTEMPTS && !is_owner(s, who) {
+                st.notify.tell(s.owner_id, Event::WrongPasswords(s.id));
+            }
             return Err(AppError::BadRequest("That password isn't right.".into()));
         }
     }
@@ -250,6 +274,7 @@ async fn count(
     who: &Who,
 ) -> AppResult<(bool, Option<NewGrant>)> {
     let (st, id, owner_id, who) = (st.clone(), s.id, s.owner_id, who.clone());
+    let own = is_owner(s, &who);
     let task = tokio::spawn(async move {
         let _held = st.vaults.transition(owner_id).await;
         if st.vaults.get(owner_id).is_none() {
@@ -269,9 +294,17 @@ async fn count(
             }
         };
         tracing::info!(secret_id = id, last = counted.last, "revealed a secret");
+        if !own {
+            let viewed = Event::Viewed {
+                secret: id,
+                last: counted.last,
+                files: has_files,
+            };
+            st.notify.tell(owner_id, viewed);
+        }
         if counted.last {
             st.blobs.remove(counted.gone).await;
-            st.link_passwords.attempts.clear(id);
+            st.link_passwords.forget(id);
         }
         Ok((counted.last, grant))
     });

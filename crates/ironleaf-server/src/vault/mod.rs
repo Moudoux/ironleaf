@@ -32,6 +32,7 @@ use crate::config::Config;
 use crate::crypto::{self, ArgonQueue, MasterKey, UserKey, dek_aad};
 use crate::db::{self, NewUnlocker, Unlocker};
 use crate::error::{AppError, AppResult};
+use crate::notify::Event;
 use crate::throttle::Attempts;
 
 pub const KIND_PRF: &str = "prf";
@@ -388,6 +389,9 @@ async fn finish_unlock(
     }
     st.vaults.attempts.clear(user_id);
     st.vaults.open(user_id, key, &held);
+    if row.kind == KIND_RECOVERY {
+        st.notify.tell(user_id, Event::Recovery);
+    }
     // Nothing in the log is worth refusing to unlock for. The sweeper tries again.
     if let Err(e) = st.audit.reseal(&st.db, user_id, &held).await {
         tracing::warn!(user_id, error = ?e, "resealing events failed");

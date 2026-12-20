@@ -28,6 +28,8 @@ services:
       # visitor and not for everyone together, and each secret's log has the
       # visitor's address and not the proxy's.
       # IRONLEAF_TRUSTED_PROXIES: 172.16.0.0/12
+      # Notifications. Each user saves their own token in Settings.
+      # IRONLEAF_SWITCHBOARD_URL: https://switchboard.example.com
       RUST_LOG: info
     secrets:
       - ironleaf_key

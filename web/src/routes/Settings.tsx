@@ -1,6 +1,7 @@
 import { Link } from "wouter";
 
 import { DeviceSettings } from "@/components/DeviceSettings";
+import { NotifySettings } from "@/components/NotifySettings";
 import { Section } from "@/components/Section";
 import { VaultSettings } from "@/components/VaultSettings";
 import { Button } from "@/components/ui/button";
@@ -26,6 +27,7 @@ export function Settings({ vault, onCode }: { vault: VaultState; onCode: (code: 
           </Button>
         </Section>
       )}
+      <NotifySettings />
       <DeviceSettings />
     </div>
   );
