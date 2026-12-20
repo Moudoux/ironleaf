@@ -11,7 +11,7 @@ use axum::routing::{any, get};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::error::AppError;
-use crate::{AppState, auth, notify, secrets, vault};
+use crate::{AppState, attention, auth, notify, secrets, vault};
 
 /// Inline styles stay allowed because Radix inserts `<style>` elements.
 /// Nothing may be framed, and nothing frames us.
@@ -37,6 +37,9 @@ pub fn app(st: AppState) -> Router {
         .nest_service("/assets", files(&web.join("assets")))
         .fallback_service(files(web).fallback(ServeFile::new(web.join("index.html"))))
         .layer(middleware::from_fn(auth::require_csrf_header))
+        // Outside the CSRF check: it only reads, and its CORS preflight can't
+        // carry the header. Inside the security headers (no-store and the rest).
+        .merge(attention::routes(&st))
         .layer(middleware::from_fn(headers))
         .with_state(st)
 }

@@ -52,6 +52,7 @@ pub async fn harness_with(change: impl FnOnce(&mut AppState)) -> Harness {
         max_user: 1024 * MB,
         min_free: 0,
         dev: false,
+        attention: None,
     };
     let key = MasterKey::for_tests(3);
     let db = db::open(&cfg.db_path(), &key).await.unwrap();

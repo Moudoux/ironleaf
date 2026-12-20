@@ -1,6 +1,7 @@
 //! Ironleaf: shares secrets that destroy themselves. The design is in
 //! docs/PLAN.md.
 
+mod attention;
 mod auth;
 mod blobs;
 mod config;

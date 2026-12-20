@@ -298,6 +298,12 @@ identity by `(issuer, sub)`. Anyone Pocket ID lets in gets an account on first s
 - Users can see their signed-in devices and sign them out, also while the vault is locked.
 - Signing in without a provider exists only with `IRONLEAF_DEV=1`, which the server refuses unless
   the public URL is on localhost.
+- `GET /api/attention` (off unless `IRONLEAF_ATTENTION_AUDIENCE` and `_ORIGIN` are set) tells the
+  devops.lan landing page whether the user's vault is locked, with the same contract as Tidemark,
+  Ferrofluid and CashPulse (system-config `pi/notes/ATTENTION.md`). Only a Bearer access token from the
+  provider (`at+jwt`, that audience alone, scope `attention.read`) works there, checked with the ID
+  token's keys and algorithms; cookies are ignored, nothing is touched or created, CORS is for that
+  origin and route only, and no other route reads `Authorization`.
 - Link and sign-in endpoints are rate limited per address. The limit is generous, as all tailnet
   devices share one.
 
@@ -365,6 +371,10 @@ unlock, settings. The viewer page must work well on a phone, where most links wi
    Version 0.4.0.
 7. **Polish: built 2026-12-20.** Falling, crumbling and drifting leaves, the phone layout down to 320 px,
    README and hand-off. The arm64 image runs, so far only emulated. Version 0.5.0.
+
+8. **Attention for devops.lan: built 2026-12-20.** `GET /api/attention` (§11). Not yet tried against the
+   real Pocket ID. Hand-off: `IRONLEAF_ATTENTION_AUDIENCE: https://devops.lan/attention` and
+   `IRONLEAF_ATTENTION_ORIGIN: https://devops.lan` in the stack, with the image that has it.
 
 Tests that matter most, each shown to fail without the protection it tests:
 

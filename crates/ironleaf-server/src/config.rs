@@ -32,6 +32,16 @@ pub struct OidcConfig {
     pub client_secret: Option<ClientSecret>,
 }
 
+/// `GET /api/attention`, for the devops.lan landing page's banner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttentionConfig {
+    /// The only audience its access tokens may have, exactly as written.
+    pub audience: String,
+    /// The one browser origin allowed to read the answers, as an `Origin` header
+    /// writes it.
+    pub origin: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub listen: SocketAddr,
@@ -61,6 +71,8 @@ pub struct Config {
     pub min_free: u64,
     /// Adds `/auth/dev-login`. Refused unless the public URL is on localhost.
     pub dev: bool,
+    /// Unset: `/api/attention` answers 404.
+    pub attention: Option<AttentionConfig>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -71,6 +83,8 @@ pub enum ConfigError {
     Invalid(&'static str, String),
     #[error("cannot read the file in {0}: {1}")]
     File(&'static str, String),
+    #[error("{0} needs {1} as well")]
+    Needs(&'static str, &'static str),
 }
 
 const LISTEN: &str = "IRONLEAF_LISTEN";
@@ -86,6 +100,8 @@ const MAX_USER: &str = "IRONLEAF_MAX_USER_MB";
 const MIN_FREE: &str = "IRONLEAF_MIN_FREE_GB";
 const DEV: &str = "IRONLEAF_DEV";
 pub const CA_FILE: &str = "IRONLEAF_OIDC_CA_FILE";
+const ATTENTION_AUDIENCE: &str = "IRONLEAF_ATTENTION_AUDIENCE";
+const ATTENTION_ORIGIN: &str = "IRONLEAF_ATTENTION_ORIGIN";
 
 /// Units of 1024, as nginx counts in `client_max_body_size`.
 pub const MB: u64 = 1024 * 1024;
@@ -126,6 +142,24 @@ impl Config {
                     .transpose()?,
             }),
         };
+        let attention = match (var(ATTENTION_AUDIENCE), var(ATTENTION_ORIGIN)) {
+            (None, None) => None,
+            (Some(_), None) => {
+                return Err(ConfigError::Needs(ATTENTION_AUDIENCE, ATTENTION_ORIGIN));
+            }
+            (None, Some(_)) => {
+                return Err(ConfigError::Needs(ATTENTION_ORIGIN, ATTENTION_AUDIENCE));
+            }
+            // Its tokens come from the sign-in provider.
+            (Some(_), Some(_)) if oidc.is_none() => {
+                return Err(ConfigError::Needs(ATTENTION_AUDIENCE, ISSUER));
+            }
+            (Some(audience), Some(origin)) => Some(AttentionConfig {
+                audience: audience.trim().to_owned(),
+                origin: parse_origin(&origin)
+                    .map_err(|e| ConfigError::Invalid(ATTENTION_ORIGIN, e.into()))?,
+            }),
+        };
         let max_secret = parse_size(MAX_SECRET, var(MAX_SECRET), 100, 1, MB)?;
         let max_user = parse_size(MAX_USER, var(MAX_USER), 1024, 1, MB)?;
         if max_user < max_secret {
@@ -153,6 +187,7 @@ impl Config {
                     ConfigError::Invalid(TAILNET_ADDRESS, "expected one IP address".into())
                 })?,
             dev,
+            attention,
             web_dir: var("IRONLEAF_WEB_DIR")
                 .unwrap_or_else(|| "/app/web".into())
                 .into(),
@@ -220,6 +255,27 @@ fn parse_switchboard_url(u: &str) -> Result<String, &'static str> {
         return Err(plain);
     }
     reqwest::Url::parse(u).map_err(|_| plain)?;
+    Ok(u.to_owned())
+}
+
+/// A browser origin, written as an `Origin` header writes it, so that the
+/// header can be compared byte for byte.
+fn parse_origin(u: &str) -> Result<String, &'static str> {
+    let plain = "must be only a scheme, host and port, such as https://devops.example.com";
+    let u = u.trim().trim_end_matches('/');
+    let rest = u
+        .strip_prefix("https://")
+        .or_else(|| u.strip_prefix("http://"))
+        .ok_or("must start with https:// or http://")?;
+    let odd =
+        |c: char| matches!(c, '/' | '?' | '#' | '@' | '\\') || c.is_whitespace() || c.is_control();
+    if rest.is_empty() || rest.starts_with(':') || rest.contains(odd) {
+        return Err(plain);
+    }
+    let url = reqwest::Url::parse(u).map_err(|_| plain)?;
+    if url.origin().ascii_serialization() != u {
+        return Err("must be written as browsers send it: lowercase, without a default port");
+    }
     Ok(u.to_owned())
 }
 
@@ -535,6 +591,65 @@ mod tests {
         let c = config(&vars).unwrap();
         assert!(c.oidc.is_none());
         assert_eq!(c.ca_file, Some(PathBuf::from("/ca.pem")));
+    }
+
+    #[test]
+    fn attention_needs_both_settings_and_a_provider() {
+        const AUD: (&str, &str) = (ATTENTION_AUDIENCE, " https://devops.example/attention ");
+        const ORIGIN: (&str, &str) = (ATTENTION_ORIGIN, "https://devops.example/");
+        assert_eq!(config(&[URL]).unwrap().attention, None);
+        assert_eq!(
+            config(&[URL, AUD, ORIGIN]).unwrap().attention,
+            Some(AttentionConfig {
+                audience: "https://devops.example/attention".into(),
+                origin: "https://devops.example".into(),
+            })
+        );
+        assert_eq!(
+            config(&[URL, AUD]).unwrap_err(),
+            ConfigError::Needs(ATTENTION_AUDIENCE, ATTENTION_ORIGIN)
+        );
+        assert_eq!(
+            config(&[URL, ORIGIN]).unwrap_err(),
+            ConfigError::Needs(ATTENTION_ORIGIN, ATTENTION_AUDIENCE)
+        );
+        let e = config(&[
+            LOCAL,
+            (DEV, "1"),
+            (ISSUER, ""),
+            (CLIENT_ID, ""),
+            AUD,
+            ORIGIN,
+        ]);
+        assert_eq!(
+            e.unwrap_err(),
+            ConfigError::Needs(ATTENTION_AUDIENCE, ISSUER)
+        );
+        assert_eq!(
+            ConfigError::Needs(ATTENTION_AUDIENCE, ATTENTION_ORIGIN).to_string(),
+            "IRONLEAF_ATTENTION_AUDIENCE needs IRONLEAF_ATTENTION_ORIGIN as well"
+        );
+        for ok in ["http://localhost:8000", "https://a.example:8443"] {
+            assert_eq!(parse_origin(ok).as_deref(), Ok(ok));
+        }
+        for bad in [
+            "devops.example",
+            "ftp://devops.example",
+            "https://",
+            "https://devops.example/path",
+            "https://devops.example?x",
+            "https://u@devops.example",
+            "https://Devops.example",
+            "https://devops.example:443",
+            "https://devops example",
+            "*",
+        ] {
+            let e = config(&[URL, AUD, (ATTENTION_ORIGIN, bad)]).unwrap_err();
+            assert!(
+                matches!(e, ConfigError::Invalid(ATTENTION_ORIGIN, _)),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

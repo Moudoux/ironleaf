@@ -4,13 +4,18 @@
 //! `jsonwebtoken`, because the `openidconnect` crate needs an `rsa` with a known
 //! timing weakness. Only the ID token is used; the access token is only checked
 //! against `at_hash`, then dropped, and refresh tokens are discarded.
+//!
+//! It also checks the provider's RFC 9068 access tokens for `/api/attention`
+//! ([`Oidc::validate_access`]), with the same keys and algorithms.
 
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::jwk::{AlgorithmParameters, EllipticCurve, Jwk, KeyAlgorithm, PublicKeyUse};
-use jsonwebtoken::{Algorithm, AlgorithmFamily, DecodingKey, Validation, decode, decode_header};
+use jsonwebtoken::{
+    Algorithm, AlgorithmFamily, DecodingKey, Header, Validation, decode, decode_header,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -83,6 +88,35 @@ enum Audience {
     Many(Vec<String>),
 }
 
+/// An access token's claims (RFC 9068). `exp` is checked by `jsonwebtoken`.
+#[derive(Debug, Deserialize)]
+pub struct AccessClaims {
+    pub iss: String,
+    pub sub: String,
+    aud: Audience,
+    #[serde(default)]
+    scope: Option<Scopes>,
+    #[serde(default)]
+    scp: Option<Scopes>,
+}
+
+/// Scopes: space-separated (`scope`, RFC 8693), or a list.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Scopes {
+    Text(String),
+    List(Vec<String>),
+}
+
+impl Scopes {
+    fn has(&self, scope: &str) -> bool {
+        match self {
+            Self::Text(t) => t.split(' ').any(|s| s == scope),
+            Self::List(l) => l.iter().any(|s| s == scope),
+        }
+    }
+}
+
 pub struct Oidc {
     http: reqwest::Client,
     cfg: OidcConfig,
@@ -91,13 +125,35 @@ pub struct Oidc {
     jwks: RwLock<Option<(Instant, Vec<Jwk>)>>,
 }
 
-/// Why a sign-in failed, for the log. Never holds a code, token or secret.
+/// Why a sign-in or a token failed, for the log. Never holds a code, token or
+/// secret.
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct OidcError(String);
+#[error("{msg}")]
+pub struct OidcError {
+    msg: String,
+    /// The provider couldn't be asked, rather than the token being wrong.
+    down: bool,
+}
+
+impl OidcError {
+    /// Whether the provider's discovery document or keys couldn't be had.
+    pub fn provider_down(&self) -> bool {
+        self.down
+    }
+}
 
 fn fail(msg: impl Into<String>) -> OidcError {
-    OidcError(msg.into())
+    OidcError {
+        msg: msg.into(),
+        down: false,
+    }
+}
+
+fn down(msg: impl Into<String>) -> OidcError {
+    OidcError {
+        msg: msg.into(),
+        down: true,
+    }
 }
 
 /// Constant-time equality, for the nonce and `at_hash`.
@@ -155,16 +211,17 @@ impl Oidc {
         }
     }
 
+    /// Errors are the provider's fault: [`OidcError::provider_down`].
     async fn get_json<T: DeserializeOwned>(&self, what: &str, url: &str) -> Result<T, OidcError> {
         let req = self
             .http
             .get(url)
             .header(reqwest::header::ACCEPT, "application/json");
-        let (status, body) = send(req).await.map_err(|e| fail(format!("{what}: {e}")))?;
+        let (status, body) = send(req).await.map_err(|e| down(format!("{what}: {e}")))?;
         if !status.is_success() {
-            return Err(fail(format!("{what} returned {status}")));
+            return Err(down(format!("{what} returned {status}")));
         }
-        serde_json::from_slice(&body).map_err(|e| fail(format!("{what}: {e}")))
+        serde_json::from_slice(&body).map_err(|e| down(format!("{what}: {e}")))
     }
 
     /// Discovery is lazy, so Ironleaf starts even if Pocket ID is down.
@@ -174,7 +231,7 @@ impl Oidc {
                 let url = format!("{}/.well-known/openid-configuration", self.cfg.issuer);
                 let d: Discovery = self.get_json("OIDC discovery", &url).await?;
                 if d.issuer.trim_end_matches('/') != self.cfg.issuer {
-                    return Err(fail("issuer in discovery document does not match config"));
+                    return Err(down("issuer in discovery document does not match config"));
                 }
                 Ok(d)
             })
@@ -256,31 +313,18 @@ impl Oidc {
         access_token: Option<&str>,
         nonce: &str,
     ) -> Result<IdClaims, OidcError> {
-        let header = decode_header(id_token).map_err(|_| fail("malformed ID token"))?;
-        let typ_ok = header.typ.as_deref().is_none_or(|t| {
-            t.eq_ignore_ascii_case("JWT") || t.eq_ignore_ascii_case("application/jwt")
-        });
-        if !typ_ok || header.cty.is_some() || header.crit.is_some() {
-            return Err(fail("unexpected ID token header"));
-        }
-        let alg = header.alg;
-        let discovery = self.discovery().await?;
-        let announced = discovery
-            .id_token_signing_alg_values_supported
-            .iter()
-            .any(|name| name.parse::<Algorithm>().is_ok_and(|a| a == alg));
-        if !ALLOWED_ALGS.contains(&alg) || !announced {
-            return Err(fail(format!("ID token algorithm {alg:?} not allowed")));
-        }
-        let key = self.key_for(header.kid.as_deref(), alg).await?;
-        let issuer = discovery.issuer.clone();
-
-        let mut v = Validation::new(alg);
-        v.set_issuer(&[&issuer]);
+        let id_typ = |t: Option<&str>| {
+            t.is_none_or(|t| {
+                t.eq_ignore_ascii_case("JWT") || t.eq_ignore_ascii_case("application/jwt")
+            })
+        };
+        let Checker {
+            alg,
+            key,
+            issuer,
+            mut v,
+        } = self.checker(id_token, "ID token", id_typ).await?;
         v.set_audience(&[&self.cfg.client_id]);
-        v.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
-        v.validate_nbf = true;
-        v.leeway = LEEWAY;
         let c = decode::<IdClaims>(id_token, &key, &v)
             .map_err(|e| fail(format!("ID token rejected: {e}")))?
             .claims;
@@ -318,6 +362,88 @@ impl Oidc {
         Ok(c)
     }
 
+    /// Checks an RFC 9068 access token for `audience` (and nothing else) with
+    /// `scope`. The type must be `at+jwt` (or `application/at+jwt`, as the ID
+    /// token's type may have its `application/` too), so an ID token never passes.
+    pub async fn validate_access(
+        &self,
+        token: &str,
+        audience: &str,
+        scope: &str,
+    ) -> Result<AccessClaims, OidcError> {
+        let at_typ = |t: Option<&str>| {
+            t.is_some_and(|t| {
+                t.eq_ignore_ascii_case("at+jwt") || t.eq_ignore_ascii_case("application/at+jwt")
+            })
+        };
+        let Checker {
+            key, issuer, mut v, ..
+        } = self.checker(token, "access token", at_typ).await?;
+        v.set_audience(&[audience]);
+        let c = decode::<AccessClaims>(token, &key, &v)
+            .map_err(|e| fail(format!("access token rejected: {e}")))?
+            .claims;
+        if c.iss != issuer {
+            return Err(fail("access token issuer mismatch"));
+        }
+        if c.sub.is_empty() {
+            return Err(fail("access token has an empty sub"));
+        }
+        let only_ours = match &c.aud {
+            Audience::One(aud) => aud == audience,
+            Audience::Many(list) => matches!(list.as_slice(), [aud] if aud == audience),
+        };
+        if !only_ours {
+            return Err(fail("access token is for another audience too"));
+        }
+        let scoped = [&c.scope, &c.scp]
+            .into_iter()
+            .flatten()
+            .any(|s| s.has(scope));
+        if !scoped {
+            return Err(fail("access token lacks the scope"));
+        }
+        Ok(c)
+    }
+
+    /// What ID and access tokens share: a plain JWS header of a type that
+    /// `typ_ok` accepts, an algorithm on [`ALLOWED_ALGS`] that the provider
+    /// announces, the provider's key for it, and checks of the signature,
+    /// issuer, `exp`, `nbf` and `sub`. The caller sets the audience.
+    async fn checker(
+        &self,
+        token: &str,
+        what: &str,
+        typ_ok: impl Fn(Option<&str>) -> bool,
+    ) -> Result<Checker, OidcError> {
+        let header: Header = decode_header(token).map_err(|_| fail(format!("malformed {what}")))?;
+        if !typ_ok(header.typ.as_deref()) || header.cty.is_some() || header.crit.is_some() {
+            return Err(fail(format!("unexpected {what} header")));
+        }
+        let alg = header.alg;
+        let discovery = self.discovery().await?;
+        let announced = discovery
+            .id_token_signing_alg_values_supported
+            .iter()
+            .any(|name| name.parse::<Algorithm>().is_ok_and(|a| a == alg));
+        if !ALLOWED_ALGS.contains(&alg) || !announced {
+            return Err(fail(format!("{what} algorithm {alg:?} not allowed")));
+        }
+        let key = self.key_for(header.kid.as_deref(), alg).await?;
+        let issuer = discovery.issuer.clone();
+        let mut v = Validation::new(alg);
+        v.set_issuer(&[&issuer]);
+        v.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        v.validate_nbf = true;
+        v.leeway = LEEWAY;
+        Ok(Checker {
+            alg,
+            key,
+            issuer,
+            v,
+        })
+    }
+
     /// The one key in the provider's set that can check an `alg` signature
     /// with key ID `kid`. Fetches the set again (at most once a minute) when
     /// none matches, as the provider may have rotated its keys.
@@ -334,7 +460,7 @@ impl Oidc {
                 .is_none_or(|(t, _)| t.elapsed() >= JWKS_MIN_REFRESH)
         };
         if !stale {
-            return Err(fail("unknown ID token signing key"));
+            return Err(fail("unknown signing key"));
         }
         let url = self.discovery().await?.jwks_uri.clone();
         #[derive(Deserialize)]
@@ -345,9 +471,17 @@ impl Oidc {
         let keys = parse_keys(set.keys);
         let key = pick(&keys, kid, alg)?.map(DecodingKey::from_jwk);
         *self.jwks.write().await = Some((Instant::now(), keys));
-        key.ok_or_else(|| fail("unknown ID token signing key"))?
+        key.ok_or_else(|| fail("unknown signing key"))?
             .map_err(|_| fail("unusable signing key"))
     }
+}
+
+/// A token's algorithm and key, its provider's issuer, and the checks so far.
+struct Checker {
+    alg: Algorithm,
+    key: DecodingKey,
+    issuer: String,
+    v: Validation,
 }
 
 /// The key for `kid` and `alg`: none, one, or an error when several could
@@ -363,7 +497,7 @@ fn pick<'a>(
         .filter(|k| usable(k, alg));
     let first = found.next();
     if found.next().is_some() {
-        return Err(fail("several signing keys match the ID token"));
+        return Err(fail("several signing keys match the token"));
     }
     Ok(first)
 }
@@ -415,7 +549,7 @@ pub(crate) mod tests {
     use jsonwebtoken::jwk::JwkSet;
     use serde_json::json;
 
-    const ISS: &str = "https://id.example.test";
+    pub(crate) const ISS: &str = "https://id.example.test";
     const AUD: &str = "ironleaf";
 
     fn b64(data: impl AsRef<[u8]>) -> String {
@@ -434,7 +568,7 @@ pub(crate) mod tests {
             Self::P256(EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap())
         }
 
-        fn alg(&self) -> &'static str {
+        pub(crate) fn alg(&self) -> &'static str {
             match self {
                 Self::P256(_) => "ES256",
                 Self::Ed25519(_) => "EdDSA",
@@ -471,7 +605,7 @@ pub(crate) mod tests {
             )
         }
 
-        fn sign_with(&self, header: &Value, claims: &Value) -> String {
+        pub(crate) fn sign_with(&self, header: &Value, claims: &Value) -> String {
             let input = format!("{}.{}", b64(header.to_string()), b64(claims.to_string()));
             let rng = SystemRandom::new();
             let sig = match self {

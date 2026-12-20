@@ -54,8 +54,16 @@ that on.
 | `IRONLEAF_MIN_FREE_GB` | `20` | Disk space that must stay free: new secrets are refused below it |
 | `IRONLEAF_TRUSTED_PROXIES` | none | Addresses or networks of reverse proxies whose `X-Forwarded-For` is believed, separated by commas |
 | `IRONLEAF_TAILNET_ADDRESS` | none | The one address that all devices on your tailnet seem to come from, as Ironleaf or its reverse proxy sees it. The log then shows "Tailnet" for it |
+| `IRONLEAF_ATTENTION_AUDIENCE` | none | Turns on `GET /api/attention` together with `IRONLEAF_ATTENTION_ORIGIN`: the exact audience of the provider's access tokens it accepts, such as `https://devops.example.com/attention`. Unset, the route answers 404. Needs `IRONLEAF_OIDC_ISSUER` |
+| `IRONLEAF_ATTENTION_ORIGIN` | none | The one web page allowed to read `GET /api/attention` (CORS), as browsers write its origin, such as `https://devops.example.com`. Setting only one of the two stops the server from starting |
 | `IRONLEAF_DEV` | `0` | `1` adds a sign-in without a provider, for development. Refused unless the public URL is on localhost |
 | `RUST_LOG` | `info` | Log level |
+
+`GET /api/attention` tells a dashboard page whether your vault is locked, so it can remind you to unlock it
+(your links are offline until you do). It takes only `Authorization: Bearer` with an access token (RFC 9068,
+type `at+jwt`) from the sign-in provider, for the configured audience, with the scope `attention.read`, and
+answers `{"actions": [...]}`: one `vault_locked` action while your vault is locked, none otherwise (also without a
+vault, or before your first sign-in here). It ignores cookies, changes nothing, and no other route accepts that token.
 
 Create the server key once with `ironleaf-server gen-key PATH`. The server refuses to start with
 a key other than the one its database was made with. [compose.yaml](compose.yaml) is an example

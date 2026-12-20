@@ -38,6 +38,9 @@ pub enum AppError {
     /// The vault of the person who shared a secret is locked (423).
     #[error("This secret is locked right now.")]
     OwnerLocked,
+    /// The sign-in provider's keys can't be had, so no token can be checked (503).
+    #[error("the sign-in provider can't be reached")]
+    ProviderDown,
     #[error("internal error")]
     Internal(String),
 }
@@ -67,6 +70,7 @@ impl IntoResponse for AppError {
                 body["code"] = "owner_locked".into();
                 StatusCode::LOCKED
             }
+            Self::ProviderDown => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal(detail) => {
                 tracing::error!(%detail, "internal error");
                 StatusCode::INTERNAL_SERVER_ERROR

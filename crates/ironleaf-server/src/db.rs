@@ -165,6 +165,15 @@ pub struct User {
     pub name: Option<String>,
 }
 
+/// The account for `(issuer, sub)`, if there is one. Never makes one.
+pub async fn user_id(db: &SqlitePool, issuer: &str, sub: &str) -> Sql<Option<i64>> {
+    sqlx::query_scalar("SELECT id FROM users WHERE issuer = ? AND sub = ?")
+        .bind(issuer)
+        .bind(sub)
+        .fetch_optional(db)
+        .await
+}
+
 pub async fn user(db: &SqlitePool, id: i64) -> Sql<Option<User>> {
     sqlx::query_as("SELECT email, name FROM users WHERE id = ?")
         .bind(id)
