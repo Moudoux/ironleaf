@@ -2,9 +2,9 @@ import { ChevronRight, KeyRound, Plus } from "lucide-react";
 import { Link } from "wouter";
 
 import { ErrorNote, Loading } from "@/components/Frame";
-import { Leaf } from "@/components/Leaf";
+import { Leaf, SecretLeaf } from "@/components/Leaf";
 import { Button } from "@/components/ui/button";
-import { endText, isLive, leafColour, timeLeft, useNow, useSecrets, viewsText } from "@/lib/secrets";
+import { endText, isLive, timeLeft, useNow, useSecrets, viewsText } from "@/lib/secrets";
 import type { Secret, VaultState } from "@/lib/types";
 import { cn, count } from "@/lib/utils";
 
@@ -96,7 +96,7 @@ function List({ secrets, now }: { secrets: Secret[]; now: number }) {
               href={`/secrets/${s.id}`}
               className="hover:bg-accent/60 focus-visible:ring-ring/50 flex items-center gap-3 px-4 py-3 outline-none focus-visible:ring-[3px] focus-visible:ring-inset sm:px-5"
             >
-              <Leaf className={cn("size-6 shrink-0", leafColour(s, now), !live && "rotate-[125deg] opacity-60")} />
+              <SecretLeaf s={s} now={now} className="size-6 shrink-0" />
               <span className="min-w-0 flex-1">
                 <span className={cn("block truncate text-sm font-medium", s.label === null && "text-muted-foreground")}>
                   {s.label ?? "No label"}

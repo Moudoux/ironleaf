@@ -3,7 +3,8 @@ import { type FormEvent, type ReactNode, useEffect, useEffectEvent, useId, useRe
 import { useLocation } from "wouter";
 
 import { ErrorNote } from "@/components/Frame";
-import { FileList, LifetimePicker } from "@/components/SecretParts";
+import { DriftingLeaves } from "@/components/Leaf";
+import { CopyButton, FileList, LifetimePicker } from "@/components/SecretParts";
 import { Button } from "@/components/ui/button";
 import { Checkbox, RadioList } from "@/components/ui/choice";
 import { Input } from "@/components/ui/input";
@@ -220,7 +221,7 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
                 <div className="space-y-1.5 pl-7">
                   <div className="flex flex-wrap gap-2">
                     <Input
-                      className="w-56 flex-1 font-mono"
+                      className="min-w-60 flex-1 font-mono"
                       aria-label="Password"
                       autoComplete="off"
                       spellCheck={false}
@@ -231,6 +232,8 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
                     <Button variant="outline" onClick={() => set({ password: randomPassword() })}>
                       <Dices /> Generate
                     </Button>
+                    {/* A new one hasn't been copied. */}
+                    {!shortPassword && <CopyButton key={d.password} text={d.password} size="default" />}
                   </div>
                   <p id={`${id}-password`} className="text-muted-foreground text-xs">
                     At least {MIN_PASSWORD} characters. Keep it until you've sent it: it can't be shown again.
@@ -352,7 +355,7 @@ function FilePicker({
         <Button variant="outline" size="sm" onClick={() => input.current?.click()}>
           <Paperclip /> Add files
         </Button>
-        <span className="text-muted-foreground text-[13px]">Or drop them here.</span>
+        <span className="text-muted-foreground text-[13px] pointer-coarse:hidden">Or drop them here.</span>
       </div>
       {folder && (
         <p role="alert" className="text-destructive text-xs">
@@ -373,6 +376,7 @@ function Progress({ sent, total, onCancel }: { sent: number; total: number; onCa
   const percent = total === 0 ? 100 : Math.floor((sent / total) * 100);
   return (
     <div className="bg-card space-y-2.5 rounded-xl border p-4">
+      <DriftingLeaves late />
       <div className="flex items-center gap-3 text-sm">
         <span id={id} className="min-w-0 flex-1 tabular-nums">
           {sent < total ? `Sent ${fileSize(sent)} of ${fileSize(total)}` : "Saving…"}

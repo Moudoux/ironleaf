@@ -6,7 +6,7 @@ import { Eye, KeyRound, Lock, LogOut, TriangleAlert, UserX } from "lucide-react"
 import { type FormEvent, useId, useState } from "react";
 
 import { ErrorNote, Foot, Frame, Heading, LinkButton, Loading, ServerDown } from "@/components/Frame";
-import { Leaf } from "@/components/Leaf";
+import { DriftingLeaves, FallenLeaf, Leaf } from "@/components/Leaf";
 import { CopyButton, DownloadLink, FileList, SecretText } from "@/components/SecretParts";
 import { SignIn } from "@/components/SignIn";
 import { Button } from "@/components/ui/button";
@@ -63,6 +63,7 @@ export function View() {
     case "locked":
       return (
         <Frame>
+          <DriftingLeaves />
           <Heading icon={<Lock />} title="This secret is locked right now">
             Ask the person who sent it to unlock Ironleaf. This page checks again every 30 seconds.
           </Heading>
@@ -103,7 +104,7 @@ function Gone() {
   return (
     <Frame>
       <div className="flex flex-col items-center text-center">
-        <Leaf className="text-leaf-brown size-12 rotate-[125deg]" />
+        <FallenLeaf className="size-12" />
         <h1 className="mt-4 text-xl font-semibold tracking-tight">There's no secret here</h1>
         <p className="text-muted-foreground mt-1.5 text-sm">
           It may have expired, been viewed for the last time or been taken back, or the link isn't complete. Ask the
@@ -227,7 +228,11 @@ function Revealed({ secret }: { secret: Shown }) {
     <main className="mx-auto flex min-h-full w-full max-w-2xl flex-col justify-center p-4 sm:p-6">
       <div className="bg-card rounded-2xl border p-5 sm:p-8">
         <div className="mb-4 flex items-center gap-2.5">
-          <Leaf className={secret.last_view ? "text-leaf-brown size-7" : "text-leaf-green size-7"} />
+          {secret.last_view && files === 0 ? (
+            <FallenLeaf falling className="size-7 shrink-0" />
+          ) : (
+            <Leaf className={secret.last_view ? "text-leaf-brown size-7" : "text-leaf-green size-7"} />
+          )}
           <h1 className="text-lg font-semibold tracking-tight">The secret</h1>
         </div>
         {secret.text !== null && (

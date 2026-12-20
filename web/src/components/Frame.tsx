@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { Leaf } from "@/components/Leaf";
+import { DriftingLeaves, Leaf } from "@/components/Leaf";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/utils";
 
@@ -23,7 +23,7 @@ export function Heading({ icon, title, children }: { icon?: ReactNode; title: st
       ) : (
         <Leaf className="text-brand size-12" />
       )}
-      <h1 className="mt-4 text-xl font-semibold tracking-tight">{title}</h1>
+      <h1 className="mt-4 text-xl font-semibold tracking-tight text-balance">{title}</h1>
       {children && <p className="text-muted-foreground mt-1.5 text-sm">{children}</p>}
     </div>
   );
@@ -32,7 +32,7 @@ export function Heading({ icon, title, children }: { icon?: ReactNode; title: st
 /** Small links under a card's content. */
 export function Foot({ children }: { children: ReactNode }) {
   return (
-    <div className="text-muted-foreground mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[13px]">
+    <div className="text-muted-foreground mt-6 flex flex-wrap items-center justify-center gap-x-5 gap-y-4 text-[13px]">
       {children}
     </div>
   );
@@ -43,7 +43,7 @@ export function LinkButton({ onClick, children }: { onClick: () => void; childre
     <button
       type="button"
       onClick={onClick}
-      className="hover:text-foreground focus-visible:ring-ring/50 inline-flex items-center gap-1.5 rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 [&_svg]:size-3.5"
+      className="tap-area hover:text-foreground focus-visible:ring-ring/50 inline-flex items-center gap-1.5 rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 [&_svg]:size-3.5"
     >
       {children}
     </button>
@@ -64,6 +64,7 @@ export function ErrorNote({ error, id }: { error: unknown; id?: string }) {
 export function Loading() {
   return (
     <div role="status" className="late-enter flex h-full flex-1 items-center justify-center p-10">
+      <DriftingLeaves late />
       <Leaf className="leaf-sway text-brand size-12" />
       <span className="sr-only">Loading</span>
     </div>

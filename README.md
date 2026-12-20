@@ -2,7 +2,7 @@
 
 Share secrets that destroy themselves. Self-hosted, for a home server.
 
-**Under construction.** You can share text and files: by link, with people who have an account or with chosen ones,
+You can share text and files: by link, with people who have an account or with chosen ones,
 for 5 minutes to 30 days, with a password and a view limit if you like. Each secret has a log of who opened and
 viewed it, which only its owner can read. [Switchboard](https://github.com/Moudoux/switchboard) can notify you of
 what happens to your secrets. The design and the order it is built in are in [docs/PLAN.md](docs/PLAN.md).

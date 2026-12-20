@@ -150,6 +150,15 @@
 
 /* Thin, quiet scrollbars. */
 @layer utilities {
+  /* Small text that is tapped: a thumb gets more room than it shows. */
+  .tap-area {
+    position: relative;
+  }
+  .tap-area::after {
+    content: "";
+    position: absolute;
+    inset: -10px -6px;
+  }
   .scroll-thin {
     scrollbar-width: thin;
     scrollbar-color: color-mix(in oklch, var(--foreground) 18%, transparent) transparent;
@@ -216,6 +225,100 @@
   animation: leaf-sway 1.4s ease-in-out infinite alternate;
 }
 
+/* A secret's leaf on the ground. What is here is how it ends up; `data-falling` adds how it
+   got there, so without motion it simply lies there. */
+.leaf-fallen {
+  opacity: 0.85;
+}
+.leaf-body {
+  transform-origin: 16px 16px;
+  transform: rotate(125deg);
+}
+.leaf-bite {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@keyframes leaf-fall {
+  from {
+    color: var(--leaf-russet);
+    transform: none;
+  }
+  20% {
+    transform: translate(3px, -9px) rotate(-18deg);
+  }
+  50% {
+    transform: translate(9px, -5px) rotate(55deg);
+  }
+  78% {
+    transform: translate(-6px, -1px) rotate(140deg);
+  }
+}
+@keyframes leaf-bite {
+  from {
+    transform: scale(0);
+  }
+}
+@keyframes leaf-crumb {
+  from {
+    opacity: 0;
+    transform: translateY(-9px);
+  }
+}
+.leaf-fallen[data-falling] {
+  .leaf-body {
+    animation: leaf-fall 1.5s ease-in-out;
+  }
+  .leaf-bite {
+    animation: leaf-bite 500ms var(--ease-fluid) 1.4s backwards;
+  }
+  .leaf-crumb {
+    animation: leaf-crumb 600ms ease-in 1.4s backwards;
+  }
+}
+
+/* Leaves drifting down behind a long wait. */
+.leaf-drift {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0.45;
+
+  span {
+    position: absolute;
+    rotate: var(--turn);
+  }
+}
+.leaf-drift-late {
+  animation: fade-in 1.5s ease-out 2.5s backwards;
+}
+@keyframes leaf-drift {
+  from {
+    translate: 0 -10vh;
+  }
+  to {
+    translate: 0 110vh;
+  }
+}
+@keyframes leaf-swing {
+  from {
+    transform: translateX(-22px) rotate(-35deg);
+  }
+  to {
+    transform: translateX(22px) rotate(35deg);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .leaf-drift span {
+    top: 0 !important;
+    animation: leaf-drift var(--fall) linear var(--into) infinite;
+  }
+  .leaf-drift svg {
+    animation: leaf-swing 2.6s ease-in-out var(--into) infinite alternate;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   ::before,
@@ -228,7 +331,8 @@
     transition-duration: 0.01ms !important;
   }
   .shimmer,
-  .leaf-sway {
-    animation: none;
+  .leaf-sway,
+  .leaf-fallen * {
+    animation: none !important;
   }
 }

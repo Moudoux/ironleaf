@@ -34,7 +34,7 @@ export function Dialog({
             <Primitive.Description className="text-muted-foreground text-sm">{description}</Primitive.Description>
           </div>
           {children}
-          <Primitive.Close className="focus-visible:ring-ring/50 absolute top-4 right-4 rounded-sm opacity-70 outline-none hover:opacity-100 focus-visible:ring-[3px]">
+          <Primitive.Close className="focus-visible:ring-ring/50 absolute top-2 right-2 rounded-md p-2.5 opacity-70 outline-none hover:opacity-100 focus-visible:ring-[3px]">
             <XIcon className="size-4" />
             <span className="sr-only">Close</span>
           </Primitive.Close>

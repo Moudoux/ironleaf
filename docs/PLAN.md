@@ -1,6 +1,6 @@
 # Ironleaf: plan
 
-Status: **agreed 2026-12-20**, milestones 1 to 6 built. This file is the source of truth for the design;
+Status: **agreed 2026-12-20**, milestones 1 to 7 built. This file is the source of truth for the design;
 update it when a decision changes.
 
 Ironleaf is a small web app for sharing secrets (text and files) that destroy themselves. It runs
@@ -340,9 +340,11 @@ then.
   Switchboard's amber; the warning colour moves towards yellow to stay distinct. Final values
   come from a contrast check in both themes.
 - **Signature: every secret is a leaf.** It starts green and turns gold, russet and brown as its
-  time or views run out, whichever is closer. On destruction it falls and crumbles. The time and
+  time or views run out, whichever is closer. On its last view it falls, and once its contents are destroyed it
+  crumbles: seen on the screen it happens on, or up to 35 seconds later on the others. The time and
   views left are always written out too, so colour is never the only sign.
-- Long waits show a few drifting leaves. Reduced motion gets still ones.
+- Long waits show a few drifting leaves: a locked link at once, loading and uploading after 2.5 seconds.
+  Reduced motion gets still ones.
 
 Screens: secrets list, create, secret details with its log, the viewer page, vault setup and
 unlock, settings. The viewer page must work well on a phone, where most links will be opened.
@@ -361,7 +363,8 @@ unlock, settings. The viewer page must work well on a phone, where most links wi
    Version 0.3.0.
 6. **Switchboard: built 2026-12-20**, with its section in Settings. Not yet tried against the real one.
    Version 0.4.0.
-7. **Polish:** leaf animations, phone layout, README, arm64 image, hand-off.
+7. **Polish: built 2026-12-20.** Falling, crumbling and drifting leaves, the phone layout down to 320 px,
+   README and hand-off. The arm64 image runs, so far only emulated. Version 0.5.0.
 
 Tests that matter most, each shown to fail without the protection it tests:
 
@@ -395,13 +398,16 @@ Nothing is deployed from this project. The changes to make there:
 4. **Stack** `stacks/ironleaf`, modelled on Ferrofluid's: own `ironleaf` network, hardening block,
    `IRONLEAF_SWITCHBOARD_URL: https://notifications.devops.lan` (`IRONLEAF_OIDC_CA_FILE` covers its
    certificate too, and the container has to reach it), and `IRONLEAF_TAILNET_ADDRESS` as the
-   address that nginx sees the tailnet's devices come from.
+   address that nginx sees the tailnet's devices come from: the gateway of the Docker network its port
+   is published through, because Tailscale masquerades the subnet route.
 5. **nginx site** with `client_max_body_size 101m`, `proxy_request_buffering off` and
    `proxy_buffering off`, so nginx never writes plaintext to disk. Plus its `include`, the network
    in the proxy's `compose.yml`, and `X-Forwarded-For` set as for Ferrofluid.
 6. **Backup:** add nothing to `backup.sh`, and list Ironleaf among the things left out on purpose.
 7. **Landing page and README** entries.
-8. **Check swap:** it is zram, which is RAM. Confirm that it has no backing file on the SSD.
+8. **Swap: checked 2026-12-20.** It is zram with a backing file on the SSD, written when idle, so it isn't only
+   RAM. `memswap_limit` equal to `mem_limit` keeps the container out of it: the Pi enforces that limit
+   (`memory.swap.max` is 0 for Ferrofluid, which has the same setting).
 
 ## 15. What changed from the handoff
 

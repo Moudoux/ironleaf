@@ -15,10 +15,12 @@ export function CopyButton({
   text,
   label = "Copy",
   primary = false,
+  size = primary ? "default" : "sm",
 }: {
   text: string;
   label?: string;
   primary?: boolean;
+  size?: "default" | "sm";
 }) {
   const [state, setState] = useState<"" | "done" | "failed">("");
   const copy = () => {
@@ -31,7 +33,7 @@ export function CopyButton({
   };
   return (
     <>
-      <Button variant={primary ? "default" : "outline"} size={primary ? "default" : "sm"} onClick={copy}>
+      <Button variant={primary ? "default" : "outline"} size={size} onClick={copy}>
         {state === "done" ? <Check /> : <Copy />} {state === "done" ? "Copied" : label}
       </Button>
       {state === "failed" && (

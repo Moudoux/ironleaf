@@ -5,7 +5,7 @@ import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Link } from "wouter";
 
 import { ErrorNote, Loading } from "@/components/Frame";
-import { Leaf } from "@/components/Leaf";
+import { SecretLeaf } from "@/components/Leaf";
 import { SecretLog } from "@/components/SecretLog";
 import { CopyButton, DownloadLink, FileList, LifetimePicker, SecretText } from "@/components/SecretParts";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,6 @@ import {
   endText,
   isClosing,
   isLive,
-  leafColour,
   openOwn,
   personName,
   revoke,
@@ -50,7 +49,7 @@ function Back() {
   return (
     <Link
       href="/"
-      className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 inline-flex items-center gap-1.5 rounded-sm text-[13px] outline-none focus-visible:ring-2"
+      className="tap-area text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 inline-flex items-center gap-1.5 rounded-sm text-[13px] outline-none focus-visible:ring-2"
     >
       <ArrowLeft className="size-3.5" /> Your secrets
     </Link>
@@ -71,7 +70,7 @@ function Details({ s }: { s: SecretDetails }) {
       <div className="space-y-4">
         <Back />
         <div className="flex items-start gap-3.5">
-          <Leaf className={cn("size-10 shrink-0", leafColour(s, now), !live && "rotate-[125deg] opacity-60")} />
+          <SecretLeaf s={s} now={now} className="size-10 shrink-0" />
           <div className="min-w-0">
             <h1 className="text-xl font-semibold tracking-tight wrap-anywhere">{s.label ?? "Secret without a label"}</h1>
             <p className="text-muted-foreground text-sm">
