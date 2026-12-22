@@ -8,7 +8,7 @@
 #   docker buildx build --builder rootless --platform linux/arm64 -t ironleaf:dev .
 
 ARG RUST_VERSION=1.100.1
-ARG NODE_VERSION=24
+ARG NODE_VERSION=26
 ARG XX_VERSION=1.10.0
 
 # ---------- web UI ----------
