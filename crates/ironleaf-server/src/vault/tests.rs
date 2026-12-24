@@ -52,6 +52,24 @@ async fn answer(
 }
 
 #[tokio::test]
+async fn the_recovery_code_is_listed_last() {
+    let h = harness().await;
+    // IDs are random, so one vault could be in order by chance.
+    for n in 0..8 {
+        let me = sign_in_unlocked(&h, &format!("user{n}")).await;
+        let (s, info) = call(&h, "GET", "/api/vault", &me).await;
+        assert_eq!(s, StatusCode::OK);
+        let kinds: Vec<_> = info["unlockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| &u["kind"])
+            .collect();
+        assert_eq!(kinds, ["passphrase", "recovery"]);
+    }
+}
+
+#[tokio::test]
 async fn a_passkey_sets_up_and_unlocks() {
     let h = harness().await;
     let me = sign_in(&h, "alice").await;

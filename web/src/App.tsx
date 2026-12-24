@@ -2,7 +2,7 @@ import { LogOut, Settings as SettingsIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { Link, Redirect, Route, Switch, useLocation } from "wouter";
 
-import { Loading, ServerDown } from "@/components/Frame";
+import { ErrorNote, Loading, ServerDown } from "@/components/Frame";
 import { Leaf } from "@/components/Leaf";
 import { SaveRecoveryCode } from "@/components/VaultParts";
 import { Button } from "@/components/ui/button";
@@ -55,7 +55,12 @@ function Main({ location }: { location: string }) {
             <Route path="/new">
               {vault === "setup" ? <Redirect to="/setup" replace /> : <Create draft={draft} onChange={setDraft} />}
             </Route>
-            <Route path="/secrets/:id">{({ id }) => (/^\d+$/.test(id) ? <SecretPage key={id} id={Number(id)} /> : <Redirect to="/" replace />)}</Route>
+            <Route path="/secrets/:id">
+              {/* More digits than a number holds exactly aren't an ID either. */}
+              {({ id }) =>
+                /^\d{1,15}$/.test(id) ? <SecretPage key={id} id={Number(id)} /> : <Redirect to="/" replace />
+              }
+            </Route>
             <Route path="/settings">
               <Settings vault={vault} onCode={setCode} />
             </Route>
@@ -100,6 +105,7 @@ function Page({ me, children }: { me: Me; children: ReactNode }) {
           <LogOut />
         </Button>
       </header>
+      <ErrorNote error={signOut.error} />
       <main className="flex-1 pt-4 pb-16">{children}</main>
     </div>
   );

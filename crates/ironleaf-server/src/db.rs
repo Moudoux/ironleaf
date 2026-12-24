@@ -405,10 +405,12 @@ pub async fn create_vault(db: &SqlitePool, user_id: i64, unlockers: &[NewUnlocke
     Ok(true)
 }
 
+/// Oldest first, but the recovery code last: it is made in the same second as
+/// the first of the others, and IDs are random.
 pub async fn list_unlockers(db: &SqlitePool, user_id: i64) -> Sql<Vec<Unlocker>> {
     sqlx::query_as(
         "SELECT id, user_id, kind, passkey_id, salt, params, wrapped, created_at, last_used_at
-         FROM unlockers WHERE user_id = ? ORDER BY created_at, id",
+         FROM unlockers WHERE user_id = ? ORDER BY kind = 'recovery', created_at, id",
     )
     .bind(user_id)
     .fetch_all(db)

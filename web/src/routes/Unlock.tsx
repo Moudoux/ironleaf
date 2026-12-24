@@ -45,6 +45,7 @@ export function Unlock() {
       </Heading>
       <div className="space-y-3">
         <ErrorNote error={act.error} id={errorId} />
+        <ErrorNote error={signOut.error} />
         {recovering ? (
           <form className="space-y-2.5" onSubmit={submit("recovery", () => vaultApi.unlockRecovery(code))}>
             <Input

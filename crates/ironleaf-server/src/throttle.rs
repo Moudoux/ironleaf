@@ -240,9 +240,13 @@ impl Attempts {
         let mut map = self.0.lock().unwrap();
         let e = map.entry(id).or_insert((0, Instant::now()));
         if e.0 >= FREE_ATTEMPTS && e.1.elapsed() < ATTEMPT_SPACING {
+            let left = ATTEMPT_SPACING
+                .saturating_sub(e.1.elapsed())
+                .as_secs()
+                .max(1);
+            let s = if left == 1 { "" } else { "s" };
             return Err(AppError::TooManyRequests(format!(
-                "Too many wrong attempts. Wait {} seconds and try again.",
-                (ATTEMPT_SPACING - e.1.elapsed()).as_secs().max(1)
+                "Too many wrong attempts. Wait {left} second{s} and try again."
             )));
         }
         e.0 += 1;
