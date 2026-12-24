@@ -18,7 +18,7 @@ function Method(props: { icon: ReactNode; title: string; children: ReactNode; di
       type="button"
       disabled={props.disabled}
       onClick={props.onClick}
-      className="hover:bg-accent hover:border-ring/40 focus-visible:ring-ring/50 flex w-full items-start gap-3 rounded-xl border p-3.5 text-left transition-colors outline-none focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-50 [&>svg]:mt-0.5 [&>svg]:size-5 [&>svg]:shrink-0"
+      className="hover:bg-accent hover:border-ring/40 focus-visible:ring-ring/50 flex w-full items-start gap-3 rounded-xl border p-3.5 text-left transition-colors outline-none focus-visible:ring-[3px] disabled:pointer-events-none disabled:opacity-50 [&>svg]:mt-0.5 [&>svg]:size-5 [&>svg]:shrink-0"
     >
       {props.icon}
       <span>
@@ -63,12 +63,14 @@ export function Setup({ onCode }: { onCode: (code: string) => void }) {
               disabled={!passkeysSupported()}
               onClick={() => go("passkey")}
             >
-              Recommended. Your phone, computer or security key unlocks it with a touch.
+              {passkeysSupported()
+                ? "Recommended. Your phone, computer or security key unlocks it with a touch."
+                : "This browser can't use passkeys here."}
             </Method>
             <Method icon={<KeyRound />} title="Use a passphrase" onClick={() => go("passphrase")}>
-              For browsers and password managers whose passkeys can't unlock data.
+              You type it each time. It works in every browser, also where passkeys don't.
             </Method>
-            <p className="text-muted-foreground text-center text-xs">
+            <p className="text-muted-foreground text-center text-[13px]">
               You can add the other later in Settings. Either way you also get a recovery code.
             </p>
           </>
@@ -78,8 +80,8 @@ export function Setup({ onCode }: { onCode: (code: string) => void }) {
             <Button size="lg" className="w-full" disabled={act.isPending} onClick={() => passkey(addUnlockPasskey)}>
               <Fingerprint /> {act.isPending ? "Waiting for your device…" : "Create a passkey"}
             </Button>
-            <p className="text-muted-foreground text-center text-xs">
-              Your device asks twice: once to create the passkey, once to make your key with it. It's separate from the
+            <p className="text-muted-foreground text-center text-[13px]">
+              Your device asks twice: once to create the passkey, once to unlock your vault with it. It's separate from the
               passkey you sign in with.
             </p>
             {unfinished.map((p) => (

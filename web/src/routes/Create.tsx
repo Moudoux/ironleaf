@@ -2,7 +2,7 @@ import { Dices, Link2, Paperclip, X } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { useLocation } from "wouter";
 
-import { ErrorNote } from "@/components/Frame";
+import { Back, ErrorNote } from "@/components/Frame";
 import { DriftingLeaves } from "@/components/Leaf";
 import { CopyButton, FileList, LifetimePicker } from "@/components/SecretParts";
 import { Button } from "@/components/ui/button";
@@ -77,6 +77,17 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
   const something = d.text.trim() !== "" || d.files.length > 0;
   const ready = something && !tooLong && !tooMuch && lifetime !== null && !badLimit && !shortPassword && !nobody;
 
+  // What is wrong with a field is said there. This is for what hasn't been filled in yet.
+  const missing = !something
+    ? "Write some text or add a file first."
+    : nobody
+      ? "Choose at least one person who can view it."
+      : shortPassword
+        ? `Choose a password of at least ${MIN_PASSWORD} characters.`
+        : !ready
+          ? "Correct what's marked above first."
+          : null;
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!ready || create.isPending) return;
@@ -103,7 +114,10 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
 
   return (
     <form className="space-y-8" onSubmit={submit}>
-      <h1 className="text-xl font-semibold tracking-tight">New secret</h1>
+      <div className="space-y-4">
+        <Back />
+        <h1 className="text-xl font-semibold tracking-tight">New secret</h1>
+      </div>
       {/* What's being sent can't be changed any more. */}
       <fieldset
         disabled={create.isPending}
@@ -119,6 +133,8 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
               rows={6}
               className="min-h-32 font-mono"
               autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
               spellCheck={false}
               value={d.text}
               onChange={(e) => set({ text: e.target.value })}
@@ -127,7 +143,7 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
               autoFocus
             />
             {tooLong && (
-              <p id={`${id}-long`} className="text-destructive text-xs">
+              <p id={`${id}-long`} className="text-destructive text-[13px]">
                 That's too long: the most is 1 MB.
               </p>
             )}
@@ -150,7 +166,7 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
               onChange={(e) => set({ label: e.target.value })}
               aria-describedby={`${id}-label-hint`}
             />
-            <p id={`${id}-label-hint`} className="text-muted-foreground text-xs">
+            <p id={`${id}-label-hint`} className="text-muted-foreground text-[13px]">
               So you can find it in your list. Nobody else sees it.
             </p>
           </div>
@@ -173,8 +189,8 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
             onChange={(access) => set({ access })}
             options={[
               { value: "link", label: "Anyone with the link" },
-              { value: "users", label: "Anyone signed in", hint: "With the link and an account here." },
-              { value: "chosen", label: "Chosen people", hint: "With the link, signed in as one of them." },
+              { value: "users", label: "Anyone signed in", hint: "They need the link and an account here." },
+              { value: "chosen", label: "Chosen people", hint: "They need the link and have to sign in." },
             ]}
           />
           {d.access === "chosen" && <PeoplePicker chosen={d.viewers} onChange={(viewers) => set({ viewers })} />}
@@ -205,7 +221,7 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
                     {limit === 1 ? "view" : "views"}
                   </div>
                   {badLimit && (
-                    <p id={`${id}-limit`} className="text-destructive text-xs">
+                    <p id={`${id}-limit`} className="text-destructive text-[13px]">
                       Choose from 1 to 1000.
                     </p>
                   )}
@@ -215,7 +231,7 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
             <div className="space-y-2.5">
               <Checkbox checked={d.protect} onChange={(protect) => set({ protect })}>
                 <span className="block font-medium">Ask for a password</span>
-                <span className="text-muted-foreground block text-[13px]">Send it another way than the link.</span>
+                <span className="text-muted-foreground block text-[13px]">Send it separately from the link.</span>
               </Checkbox>
               {d.protect && (
                 <div className="space-y-1.5 pl-7">
@@ -224,6 +240,8 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
                       className="min-w-60 flex-1 font-mono"
                       aria-label="Password"
                       autoComplete="off"
+                      autoCapitalize="none"
+                      autoCorrect="off"
                       spellCheck={false}
                       value={d.password}
                       onChange={(e) => set({ password: e.target.value })}
@@ -235,7 +253,7 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
                     {/* A new one hasn't been copied. */}
                     {!shortPassword && <CopyButton key={d.password} text={d.password} size="default" />}
                   </div>
-                  <p id={`${id}-password`} className="text-muted-foreground text-xs">
+                  <p id={`${id}-password`} className="text-muted-foreground text-[13px]">
                     At least {MIN_PASSWORD} characters. Keep it until you've sent it: it can't be shown again.
                   </p>
                 </div>
@@ -250,9 +268,21 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
         {create.sent !== null && (
           <Progress sent={create.sent} total={d.files.reduce((sum, f) => sum + f.size, 0)} onCancel={create.cancel} />
         )}
-        <Button type="submit" size="lg" className="w-full sm:w-auto" disabled={!ready || create.isPending}>
-          <Link2 /> {create.isPending ? "Creating…" : "Create the link"}
-        </Button>
+        <div className="flex flex-col gap-x-3 gap-y-2 sm:flex-row sm:items-center">
+          <Button
+            type="submit"
+            size="lg"
+            disabled={!ready || create.isPending}
+            aria-describedby={missing ? `${id}-missing` : undefined}
+          >
+            <Link2 /> {create.isPending ? "Creating…" : "Create the link"}
+          </Button>
+          {missing && (
+            <p id={`${id}-missing`} className="text-muted-foreground text-[13px] max-sm:text-center">
+              {missing}
+            </p>
+          )}
+        </div>
       </div>
     </form>
   );
@@ -358,12 +388,12 @@ function FilePicker({
         <span className="text-muted-foreground text-[13px] pointer-coarse:hidden">Or drop them here.</span>
       </div>
       {folder && (
-        <p role="alert" className="text-destructive text-xs">
-          Folders can't be shared. Put it in an archive first, such as a .zip file.
+        <p role="alert" className="text-destructive text-[13px]">
+          Folders can't be shared. Put them in an archive first, such as a .zip file.
         </p>
       )}
       {error && (
-        <p role="alert" className="text-destructive text-xs">
+        <p role="alert" className="text-destructive text-[13px]">
           {error}
         </p>
       )}
@@ -422,8 +452,9 @@ function PeoplePicker({ chosen, onChange }: { chosen: number[]; onChange: (ids: 
           checked={chosen.includes(p.id)}
           onChange={(on) => onChange(on ? [...chosen, p.id] : chosen.filter((id) => id !== p.id))}
         >
-          <span className="block truncate font-medium">{personName(p)}</span>
-          {p.name && p.email && <span className="text-muted-foreground block truncate text-[13px]">{p.email}</span>}
+          {/* Never cut short: it tells people with one name apart. */}
+          <span className="block font-medium wrap-anywhere">{personName(p)}</span>
+          {p.name && p.email && <span className="text-muted-foreground block text-[13px] wrap-anywhere">{p.email}</span>}
         </Checkbox>
       ))}
     </div>

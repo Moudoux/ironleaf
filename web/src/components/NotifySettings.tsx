@@ -17,14 +17,14 @@ const SWITCHES: { name: keyof NotifySwitches; title: string; hint: string }[] = 
   {
     name: "waiting",
     title: "Someone is waiting",
-    hint: "They tried a link while your vault is locked. At most once an hour for each secret.",
+    hint: "They tried a link while your vault was locked. At most once an hour for each secret.",
   },
-  { name: "viewed", title: "A secret was viewed", hint: "Except by you." },
-  { name: "last_view", title: "A secret was destroyed by its last view", hint: "Sent instead of the one above." },
+  { name: "viewed", title: "A secret was viewed", hint: "By anyone but you." },
+  { name: "last_view", title: "A secret was destroyed by its last view", hint: "Sent instead of “A secret was viewed”." },
   {
     name: "wrong_passwords",
     title: "Repeated wrong passwords",
-    hint: "After five, then at most once an hour for each secret.",
+    hint: "After five wrong tries, then at most once an hour for each secret.",
   },
   { name: "expired", title: "A secret expired", hint: "Its time was up." },
   {
@@ -75,7 +75,7 @@ function Connected({ s }: { s: Settings }) {
           <div className="min-w-0 flex-1">
             <div className="text-sm font-medium">Your token is saved</div>
             <div className="text-muted-foreground text-[13px] break-words">
-              {s.url ? `Notifications go to ${s.url}` : "This server isn't connected to Switchboard any more"}
+              {s.url ? `Notifications go to ${s.url}.` : "This server isn't connected to Switchboard any more."}
             </div>
             <LastOne last={s.last} />
           </div>
@@ -119,9 +119,9 @@ function Connected({ s }: { s: Settings }) {
 }
 
 function LastOne({ last }: { last: Settings["last"] }) {
-  if (!last) return <div className="text-muted-foreground text-[13px]">Nothing sent yet since the server started</div>;
+  if (!last) return <div className="text-muted-foreground text-[13px]">None sent since the server started.</div>;
   if (last.error === null)
-    return <div className="text-muted-foreground text-[13px]">The last one was sent {ago(last.at)}</div>;
+    return <div className="text-muted-foreground text-[13px]">The last one was sent {ago(last.at)}.</div>;
   return (
     <div role="alert" className="text-destructive text-[13px] break-words">
       The last one, {ago(last.at)}, wasn't sent. {last.error}
@@ -199,7 +199,7 @@ function TokenForm({ url, onDone }: { url: string | null; onDone?: () => void })
         <p id={`${id}-hint`} className="text-muted-foreground text-[13px] break-words">
           Add a source for Ironleaf in{" "}
           {url ? (
-            <a href={url} target="_blank" rel="noreferrer" className="text-foreground underline underline-offset-4">
+            <a href={url} target="_blank" rel="noreferrer" className="tap-area text-foreground underline underline-offset-4">
               Switchboard
             </a>
           ) : (

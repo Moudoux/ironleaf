@@ -55,7 +55,7 @@ function Main({ location }: { location: string }) {
             <Route path="/new">
               {vault === "setup" ? <Redirect to="/setup" replace /> : <Create draft={draft} onChange={setDraft} />}
             </Route>
-            <Route path="/secrets/:id">{({ id }) => <SecretPage key={id} id={Number(id)} />}</Route>
+            <Route path="/secrets/:id">{({ id }) => (/^\d+$/.test(id) ? <SecretPage key={id} id={Number(id)} /> : <Redirect to="/" replace />)}</Route>
             <Route path="/settings">
               <Settings vault={vault} onCode={setCode} />
             </Route>
@@ -73,10 +73,11 @@ function Page({ me, children }: { me: Me; children: ReactNode }) {
   const signOut = useSignOut();
   return (
     <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col px-4 sm:px-6">
-      <header className="flex h-16 items-center gap-1">
+      {/* The last icon, not the button around it, lines up with what's below. */}
+      <header className="-mr-2 flex h-16 items-center gap-1 pointer-coarse:-mr-3 pointer-coarse:gap-0">
         <Link
           href="/"
-          className="focus-visible:ring-ring/50 flex items-center gap-2 rounded-md font-semibold tracking-tight outline-none focus-visible:ring-[3px]"
+          className="tap-area focus-visible:ring-ring/50 flex items-center gap-2 rounded-md font-semibold tracking-tight outline-none focus-visible:ring-[3px]"
         >
           <Leaf className="text-brand size-6" /> Ironleaf
         </Link>

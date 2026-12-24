@@ -173,7 +173,7 @@ fn message(event: &Event, labels: &[&str], public_url: &str) -> Message {
         Event::WrongPasswords(_) => (
             "wrong-passwords",
             format!("Wrong passwords for {yours}"),
-            "Someone with its link keeps trying passwords. If you don't expect that, revoke it."
+            "Someone with its link keeps trying passwords. If you don't expect that, destroy it."
                 .into(),
             4,
         ),

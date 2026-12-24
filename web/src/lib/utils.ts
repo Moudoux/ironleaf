@@ -46,7 +46,8 @@ export function ago(unix: number, now = Date.now()): string {
   const s = Math.round(unix - now / 1000);
   const abs = Math.abs(s);
   if (abs < 45) return "just now";
-  if (abs < 3600) return relative.format(Math.round(s / 60), "minute");
-  if (abs < 86400) return relative.format(Math.round(s / 3600), "hour");
+  // Not "60 minutes ago" or "24 hours ago".
+  if (abs < 3570) return relative.format(Math.round(s / 60), "minute");
+  if (abs < 84_600) return relative.format(Math.round(s / 3600), "hour");
   return relative.format(Math.round(s / 86400), "day");
 }

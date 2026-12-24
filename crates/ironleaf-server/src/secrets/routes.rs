@@ -369,7 +369,7 @@ async fn tighten(
         Tightened::BadExpiry => return bad("Choose a time sooner than it expires now."),
         Tightened::LimitNotLower => return bad("The view limit can only be lowered."),
         Tightened::LimitUsed => {
-            return bad("It has been viewed that often already. Revoke it to end it now.");
+            return bad("It has been viewed that often already. Destroy it to end it now.");
         }
     }
     tracing::info!(user_id = uid, secret_id = id, "tightened a secret");

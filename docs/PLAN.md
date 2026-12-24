@@ -352,6 +352,12 @@ then.
 - Long waits show a few drifting leaves: a locked link at once, loading and uploading after 2.5 seconds.
   Reduced motion gets still ones.
 
+- **One word for one thing on screen:** an owner *destroys* a secret. "Revoke" is only the API's and the log's name
+  for it.
+- On a touch screen controls are 36 to 44 px high and fields have 16 px text, as iOS zooms in on less. Explanations
+  are never under 13 px, and text has a contrast of at least 4.5 in both themes.
+- A button that can't be used says why next to it, or isn't there, unless the empty field beside it already does.
+
 Screens: secrets list, create, secret details with its log, the viewer page, vault setup and
 unlock, settings. The viewer page must work well on a phone, where most links will be opened.
 
