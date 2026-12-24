@@ -20,13 +20,13 @@
   --muted-foreground: oklch(0.52 0.014 65);
   --accent: oklch(0.955 0.005 65);
   --accent-foreground: oklch(0.22 0.012 65);
-  --destructive: oklch(0.58 0.22 27);
+  --destructive: oklch(0.55 0.21 27);
   --border: oklch(0.915 0.004 65);
   --input: oklch(0.905 0.004 65);
   --ring: oklch(0.6 0.13 48);
   --sidebar: oklch(0.975 0.003 65);
-  --brand: oklch(0.55 0.14 48);
-  --brand-soft: oklch(0.55 0.14 48 / 0.1);
+  --brand: oklch(0.535 0.14 48);
+  --brand-soft: oklch(0.535 0.14 48 / 0.1);
   --ok: oklch(0.62 0.15 155);
   --warn: oklch(0.72 0.14 92);
   --info: oklch(0.6 0.15 250);

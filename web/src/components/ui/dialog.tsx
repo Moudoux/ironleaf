@@ -29,12 +29,12 @@ export function Dialog({
           onInteractOutside={(e) => e.preventDefault()}
           className="fade-enter bg-background fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 grid gap-4 overflow-y-auto rounded-xl border p-6 shadow-lg outline-none"
         >
-          <div className="space-y-2 pr-6">
-            <Primitive.Title className="text-lg leading-tight font-semibold">{title}</Primitive.Title>
+          <div className="space-y-2">
+            <Primitive.Title className="pr-6 text-lg leading-tight font-semibold">{title}</Primitive.Title>
             <Primitive.Description className="text-muted-foreground text-sm">{description}</Primitive.Description>
           </div>
           {children}
-          <Primitive.Close className="focus-visible:ring-ring/50 absolute top-2 right-2 rounded-md p-2.5 opacity-70 outline-none hover:opacity-100 focus-visible:ring-[3px]">
+          <Primitive.Close className="focus-visible:ring-ring/50 absolute top-2 right-2 pointer-coarse:top-1.5 pointer-coarse:right-1.5 rounded-md p-2.5 pointer-coarse:p-3 opacity-70 outline-none hover:opacity-100 focus-visible:ring-[3px]">
             <XIcon className="size-4" />
             <span className="sr-only">Close</span>
           </Primitive.Close>

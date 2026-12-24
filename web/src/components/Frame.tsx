@@ -1,4 +1,6 @@
+import { ArrowLeft } from "lucide-react";
 import type { ReactNode } from "react";
+import { Link } from "wouter";
 
 import { DriftingLeaves, Leaf } from "@/components/Leaf";
 import { Button } from "@/components/ui/button";
@@ -13,19 +15,42 @@ export function Frame({ children }: { children: ReactNode }) {
   );
 }
 
-export function Heading({ icon, title, children }: { icon?: ReactNode; title: string; children?: ReactNode }) {
+/** `icon` goes in a tile. `leaf` takes the place of the plain Ironleaf mark. */
+export function Heading({
+  icon,
+  leaf = <Leaf className="text-brand size-12" />,
+  title,
+  children,
+}: {
+  icon?: ReactNode;
+  leaf?: ReactNode;
+  title: string;
+  children?: ReactNode;
+}) {
   return (
-    <div className="mb-6 flex flex-col items-center text-center">
+    <div className="mb-6 flex flex-col items-center text-center last:mb-0">
       {icon ? (
         <div className="bg-brand-soft text-brand flex size-12 items-center justify-center rounded-2xl [&_svg]:size-5.5">
           {icon}
         </div>
       ) : (
-        <Leaf className="text-brand size-12" />
+        leaf
       )}
       <h1 className="mt-4 text-xl font-semibold tracking-tight text-balance">{title}</h1>
-      {children && <p className="text-muted-foreground mt-1.5 text-sm">{children}</p>}
+      {children && <p className="text-muted-foreground mt-1.5 text-sm text-pretty">{children}</p>}
     </div>
+  );
+}
+
+/** Back to the list, above a page's title. */
+export function Back() {
+  return (
+    <Link
+      href="/"
+      className="tap-area text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 inline-flex items-center gap-1.5 rounded-sm text-[13px] outline-none focus-visible:ring-2"
+    >
+      <ArrowLeft className="size-3.5" /> Your secrets
+    </Link>
   );
 }
 

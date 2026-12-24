@@ -1,13 +1,13 @@
 // One secret, for its owner.
 
-import { ArrowLeft, Eye, EyeOff, Flame, Hourglass, ListMinus } from "lucide-react";
+import { Eye, EyeOff, Flame, Hourglass, ListMinus } from "lucide-react";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
-import { Link } from "wouter";
 
-import { ErrorNote, Loading } from "@/components/Frame";
+import { Back, ErrorNote, Loading } from "@/components/Frame";
 import { SecretLeaf } from "@/components/Leaf";
 import { SecretLog } from "@/components/SecretLog";
 import { CopyButton, DownloadLink, FileList, LifetimePicker, SecretText } from "@/components/SecretParts";
+import { Section } from "@/components/Section";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogActions } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -37,23 +37,19 @@ export function SecretPage({ id }: { id: number }) {
       <div className="space-y-4">
         <Back />
         <h1 className="text-xl font-semibold tracking-tight">There's no such secret</h1>
-        <p className="text-muted-foreground text-sm">What's left of a destroyed one, with its log, is kept for 90 days.</p>
+        <p className="text-muted-foreground text-sm">It may have been destroyed more than 90 days ago: after that, its log is gone too.</p>
       </div>
     );
   if (!secret.data)
-    return secret.isError ? <ErrorNote error={secret.error} /> : <Loading />;
+    return secret.isError ? (
+      <div className="space-y-4">
+        <Back />
+        <ErrorNote error={secret.error} />
+      </div>
+    ) : (
+      <Loading />
+    );
   return <Details s={secret.data} />;
-}
-
-function Back() {
-  return (
-    <Link
-      href="/"
-      className="tap-area text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 inline-flex items-center gap-1.5 rounded-sm text-[13px] outline-none focus-visible:ring-2"
-    >
-      <ArrowLeft className="size-3.5" /> Your secrets
-    </Link>
-  );
 }
 
 function Details({ s }: { s: SecretDetails }) {
@@ -72,7 +68,7 @@ function Details({ s }: { s: SecretDetails }) {
         <div className="flex items-start gap-3.5">
           <SecretLeaf s={s} now={now} className="size-10 shrink-0" />
           <div className="min-w-0">
-            <h1 className="text-xl font-semibold tracking-tight wrap-anywhere">{s.label ?? "Secret without a label"}</h1>
+            <h1 className="text-xl font-semibold tracking-tight wrap-anywhere">{s.label ?? "No label"}</h1>
             <p className="text-muted-foreground text-sm">
               {live
                 ? `${timeLeft(s, now)}, ${viewsText(s)}`
@@ -92,7 +88,7 @@ function Details({ s }: { s: SecretDetails }) {
           </div>
           <p className="text-muted-foreground text-[13px]">
             It works while your vault is unlocked. After the server restarts, unlock it again.
-            {s.has_password && " Send the password another way."}
+            {s.has_password && " Send the password separately."}
           </p>
         </section>
       )}
@@ -115,8 +111,8 @@ function Details({ s }: { s: SecretDetails }) {
           )}
         </Fact>
         <Fact name="Password">{s.has_password ? "Yes" : "No"}</Fact>
-        <Fact name="Views">{s.view_limit === null ? `${s.views}, no limit` : `${s.views} of ${s.view_limit}`}</Fact>
-        {s.files > 0 && <Fact name="Files">{`${s.files}, ${fileSize(s.size)} in all`}</Fact>}
+        <Fact name="Views">{s.view_limit === null ? `${s.views} (no limit)` : `${s.views} of ${s.view_limit} used`}</Fact>
+        {s.files > 0 && <Fact name="Files">{`${s.files} (${fileSize(s.size)} in all)`}</Fact>}
         <Fact name="Shared">{when(s.published_at)}</Fact>
         {live || closing ? (
           <Fact name="Expires">{when(s.expires_at)}</Fact>
@@ -132,27 +128,24 @@ function Details({ s }: { s: SecretDetails }) {
       )}
 
       {live && (
-        <section aria-labelledby="change" className="space-y-3">
-          <div>
-            <h2 id="change" className="text-[15px] font-semibold tracking-tight">
-              Change it
-            </h2>
-            <p className="text-muted-foreground text-[13px]">
-              You can only make it stricter. To give more time or views, share it again.
-            </p>
-          </div>
+        <Section
+          title="Change it"
+          description="You can only make it stricter. To give more time or views, share it again."
+        >
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" size="sm" onClick={() => setDialog("life")}>
               <Hourglass /> Shorten its life
             </Button>
-            <Button variant="outline" size="sm" disabled={!canLower} onClick={() => setDialog("limit")}>
-              <ListMinus /> {s.view_limit === null ? "Limit its views" : "Lower its view limit"}
-            </Button>
+            {canLower && (
+              <Button variant="outline" size="sm" onClick={() => setDialog("limit")}>
+                <ListMinus /> {s.view_limit === null ? "Limit its views" : "Lower its view limit"}
+              </Button>
+            )}
             <Button variant="destructive" size="sm" onClick={() => setDialog("revoke")}>
               <Flame /> Destroy it now
             </Button>
           </div>
-        </section>
+        </Section>
       )}
 
       <SecretLog id={s.id} files={s.contents} />
@@ -169,7 +162,7 @@ function Details({ s }: { s: SecretDetails }) {
         open={live && dialog === "limit"}
         onOpenChange={(open) => !open && close()}
         title={s.view_limit === null ? "Limit its views" : "Lower its view limit"}
-        description={`It has been viewed ${count(s.views, "time")} so far${s.view_limit === null ? "" : `, of ${s.view_limit}`}. The limit can't be raised later.`}
+        description={`${s.view_limit === null ? `It has been viewed ${count(s.views, "time")} so far` : `${s.views} of its ${s.view_limit} views are used`}. The limit can't be raised later.`}
       >
         <LowerLimit s={s} onDone={close} />
       </Dialog>
@@ -211,7 +204,7 @@ function Contents({ s }: { s: SecretDetails }) {
             files={files}
             action={(f, n) => <DownloadLink href={`/api/secrets/${s.id}/files/${n}`} name={f.name} />}
           />
-          <p className="text-muted-foreground text-[13px]">Downloading them here doesn't count as a view.</p>
+          <p className="text-muted-foreground text-[13px]">Downloading here doesn't count as a view.</p>
         </div>
       )}
     </section>
@@ -319,7 +312,7 @@ function LowerLimit({ s, onDone }: { s: SecretDetails; onDone: () => void }) {
           aria-invalid={!ok || undefined}
           aria-describedby={`${id}-hint`}
         />
-        <p id={`${id}-hint`} className={cn("text-xs", ok ? "text-muted-foreground" : "text-destructive")}>
+        <p id={`${id}-hint`} className={cn("text-[13px]", ok ? "text-muted-foreground" : "text-destructive")}>
           {least === most ? `Only ${least} is possible.` : `From ${least} to ${most}.`}
           {ok && ` That leaves ${count(n - s.views, "more view")}.`}
         </p>

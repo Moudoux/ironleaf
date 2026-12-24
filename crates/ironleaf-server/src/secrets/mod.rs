@@ -141,14 +141,14 @@ async fn create(st: &AppState, owner_id: i64, d: Draft) -> AppResult<i64> {
     let mut tx = st.db.begin_with("BEGIN IMMEDIATE").await?;
     if rows::count_open(&mut tx, owner_id).await? >= MAX_LIVE {
         return Err(AppError::BadRequest(format!(
-            "You have {MAX_LIVE} secrets, the most allowed. Revoke one first."
+            "You have {MAX_LIVE} secrets, the most allowed. Destroy one first."
         )));
     }
     // Both limits count what drafts have reserved, in the transaction that
     // reserves it, so requests sent at once can't pass them together.
     if rows::stored(&mut *tx, owner_id).await? as u64 + size > st.cfg.max_user {
         return Err(AppError::BadRequest(
-            "That's more than you have room for. Revoke a secret with files first.".into(),
+            "That's more than you have room for. Destroy a secret with files first.".into(),
         ));
     }
     // What is still to come is read before the free space: a file finished in

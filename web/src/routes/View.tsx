@@ -41,7 +41,9 @@ export function View() {
   if (token === null)
     return (
       <Frame>
-        <Heading title="Nothing to open">Open the link you were sent again, all of it.</Heading>
+        <Heading title="Nothing to open">
+          This address is missing its last part. Open the whole link you were sent again.
+        </Heading>
       </Frame>
     );
   if (isNotFound(link.error)) return <Gone />;
@@ -73,7 +75,7 @@ export function View() {
             disabled={link.isFetching}
             onClick={() => void link.refetch()}
           >
-            Check now
+            {link.isFetching ? "Checking…" : "Check now"}
           </Button>
           {link.data.facts && <Expiry at={link.data.facts.expires_at} />}
         </Frame>
@@ -103,14 +105,10 @@ function Expiry({ at }: { at: number }) {
 function Gone() {
   return (
     <Frame>
-      <div className="flex flex-col items-center text-center">
-        <FallenLeaf className="size-12" />
-        <h1 className="mt-4 text-xl font-semibold tracking-tight">There's no secret here</h1>
-        <p className="text-muted-foreground mt-1.5 text-sm">
-          It may have expired, been viewed for the last time or been taken back, or the link isn't complete. Ask the
-          person who sent it for a new one.
-        </p>
-      </div>
+      <Heading leaf={<FallenLeaf className="size-12" />} title="There's no secret here">
+        It may have expired, been viewed for the last time or been destroyed by its owner, or the link isn't complete.
+        Ask the person who sent it for a new one.
+      </Heading>
     </Frame>
   );
 }
@@ -170,7 +168,7 @@ function Ready({
   return (
     <Frame>
       <Heading title="Someone shared a secret with you">
-        {facts.password ? "It has a password, which they should have sent you another way." : "Reveal it when you're ready for it."}
+        {facts.password ? "You need its password, which they should have sent you separately." : "Reveal it when you're ready for it."}
         {facts.files > 0 && ` It has ${count(facts.files, "file")}, ${fileSize(facts.size)} in all.`}
       </Heading>
       <form className="space-y-3" onSubmit={submit}>
@@ -187,7 +185,7 @@ function Ready({
         {facts.own && (
           <p className="bg-muted rounded-md px-3 py-2 text-[13px]">
             You shared this yourself. Revealing it here uses a view; looking at it from{" "}
-            <a href="/" className="font-medium underline underline-offset-4">
+            <a href="/" className="tap-area font-medium underline underline-offset-4">
               your secrets
             </a>{" "}
             doesn't.

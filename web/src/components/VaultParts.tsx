@@ -1,16 +1,17 @@
 // Pieces shared by the setup and unlock screens and the settings.
 
-import { Check, Copy, Download, KeyRound, LifeBuoy } from "lucide-react";
-import { useId, useState } from "react";
+import { Download, KeyRound, LifeBuoy } from "lucide-react";
+import { type ReactNode, useId, useState } from "react";
 
 import { Frame, Heading } from "@/components/Frame";
+import { CopyButton } from "@/components/SecretParts";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/choice";
 import { Input } from "@/components/ui/input";
 
 /** Shows a new recovery code, once, and makes sure it was saved. */
 export function SaveRecoveryCode({ code, onDone }: { code: string; onDone: () => void }) {
   const [saved, setSaved] = useState(false);
-  const [copy, setCopy] = useState<"" | "done" | "failed">("");
   const download = () => {
     const text = `Ironleaf recovery code\n${location.origin}\n\n${code}\n\nIt unlocks your vault if you lose your passkeys and passphrase. Keep it somewhere safe.\n`;
     const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
@@ -34,37 +35,15 @@ export function SaveRecoveryCode({ code, onDone }: { code: string; onDone: () =>
         >
           {code}
         </div>
-        <div className="flex justify-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() =>
-              navigator.clipboard.writeText(code).then(
-                () => setCopy("done"),
-                () => setCopy("failed"),
-              )
-            }
-          >
-            {copy === "done" ? <Check /> : <Copy />} {copy === "done" ? "Copied" : "Copy"}
-          </Button>
+        <div className="flex flex-wrap justify-center gap-2">
+          <CopyButton text={code} />
           <Button variant="outline" size="sm" onClick={download}>
             <Download /> Download
           </Button>
         </div>
-        {copy === "failed" && (
-          <p role="alert" className="text-destructive text-center text-xs">
-            Copying didn't work. Select the code and copy it yourself, or download it.
-          </p>
-        )}
-        <label className="flex items-start gap-2.5 text-sm">
-          <input
-            type="checkbox"
-            className="accent-primary mt-0.5 size-4 shrink-0"
-            checked={saved}
-            onChange={(e) => setSaved(e.target.checked)}
-          />
-          <span>I've saved it somewhere safe, like a password manager or on paper.</span>
-        </label>
+        <Checkbox checked={saved} onChange={setSaved}>
+          I've saved it somewhere safe, like in a password manager or on paper.
+        </Checkbox>
         <Button size="lg" className="w-full" disabled={!saved} onClick={onDone}>
           Continue
         </Button>
@@ -73,16 +52,18 @@ export function SaveRecoveryCode({ code, onDone }: { code: string; onDone: () =>
   );
 }
 
-/** A new passphrase, typed twice. */
+/** A new passphrase, typed twice. `actions` puts the button that saves it among others. */
 export function PassphraseForm({
   minChars,
   submitLabel,
   busy,
+  actions,
   onSubmit,
 }: {
   minChars: number;
   submitLabel: string;
   busy: boolean;
+  actions?: (submit: ReactNode) => ReactNode;
   onSubmit: (passphrase: string) => void;
 }) {
   const [pass, setPass] = useState("");
@@ -91,6 +72,16 @@ export function PassphraseForm({
   const long = [...pass].length >= minChars;
   const differs = again !== "" && pass !== again;
   const id = useId();
+  const submit = (
+    <Button
+      type="submit"
+      size={actions ? "default" : "lg"}
+      className={actions ? undefined : "w-full"}
+      disabled={busy || !long || pass !== again}
+    >
+      <KeyRound /> {busy ? "Saving…" : submitLabel}
+    </Button>
+  );
   return (
     <form
       className="space-y-3"
@@ -127,17 +118,15 @@ export function PassphraseForm({
           aria-describedby={differs ? `${id}-differs` : undefined}
         />
       </div>
-      <p id={`${id}-hint`} className="text-muted-foreground text-xs">
+      <p id={`${id}-hint`} className="text-muted-foreground text-[13px]">
         At least {minChars} characters. Four or more random words are easy to remember and hard to guess.
       </p>
       {differs && (
-        <p id={`${id}-differs`} className="text-destructive text-xs">
+        <p id={`${id}-differs`} className="text-destructive text-[13px]">
           The two passphrases don't match.
         </p>
       )}
-      <Button type="submit" size="lg" className="w-full" disabled={busy || !long || pass !== again}>
-        <KeyRound /> {busy ? "Saving…" : submitLabel}
-      </Button>
+      {actions ? actions(submit) : submit}
     </form>
   );
 }

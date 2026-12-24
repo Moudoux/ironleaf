@@ -15,9 +15,9 @@ import {
   Sprout,
   UserX,
 } from "lucide-react";
-import { useId } from "react";
 
 import { ErrorNote } from "@/components/Frame";
+import { Section } from "@/components/Section";
 import { Button } from "@/components/ui/button";
 import { personName, useSecretLog } from "@/lib/secrets";
 import type { FileInfo, LogEvent } from "@/lib/types";
@@ -26,19 +26,10 @@ import { atTime, cn, when } from "@/lib/utils";
 /** `files` are its files' names, while they're known. */
 export function SecretLog({ id, files }: { id: number; files: FileInfo[] }) {
   const log = useSecretLog(id);
-  const heading = useId();
   const events = log.data?.pages.flatMap((p) => p.events) ?? [];
   const most = log.data?.pages[0]?.most ?? Infinity;
   return (
-    <section aria-labelledby={heading} className="space-y-3">
-      <div>
-        <h2 id={heading} className="text-[15px] font-semibold tracking-tight">
-          Log
-        </h2>
-        <p className="text-muted-foreground text-[13px]">
-          Only you can read it. It's kept for 90 days after the secret is destroyed.
-        </p>
-      </div>
+    <Section title="Log" description="Only you can read it. It's kept for 90 days after the secret is destroyed.">
       <ErrorNote error={log.error} />
       {log.data && events.length === 0 && (
         <p className="text-muted-foreground rounded-xl border border-dashed px-4 py-8 text-center text-sm">
@@ -68,7 +59,7 @@ export function SecretLog({ id, files }: { id: number; files: FileInfo[] }) {
           Visitors who aren't signed in can't be told apart: the same address may be one person or several.
         </p>
       )}
-    </section>
+    </Section>
   );
 }
 
@@ -102,9 +93,9 @@ function whoText({ you, person, address, device }: NonNullable<LogEvent["who"]>)
 }
 
 const REASONS = {
-  expired: "Destroyed, as its time was up",
+  expired: "Destroyed when its time was up",
   views: "Destroyed after its last view",
-  revoked: "Destroyed, as you revoked it",
+  revoked: "Destroyed, as you chose",
 };
 
 function describe(e: LogEvent, files: FileInfo[]): { icon: LucideIcon; colour?: string; text: string } {
@@ -137,10 +128,10 @@ function describe(e: LogEvent, files: FileInfo[]): { icon: LucideIcon; colour?: 
         text: `${e.file === null ? "Text shown" : `Started downloading ${file(e.file)}`} here, not counted as a view`,
       };
     case "revoked":
-      return { icon: Flame, text: "Revoked" };
+      return { icon: Flame, text: "You chose to destroy it" };
     case "destroyed":
       return { icon: Leaf, colour: "text-leaf-brown", text: REASONS[e.reason] };
     case "unreadable":
-      return { icon: CircleHelp, text: "Something that can't be read any more" };
+      return { icon: CircleHelp, text: "An entry that can't be read any more" };
   }
 }

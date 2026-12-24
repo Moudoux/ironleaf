@@ -18,6 +18,8 @@ type Row = {
   icon: ReactNode;
   title: string;
   detail: string;
+  /** Asks before it goes. */
+  question?: string;
   remove?: () => Promise<void>;
   /** Opens the vault, so the last one of these can't go. */
   unlocks?: boolean;
@@ -25,8 +27,9 @@ type Row = {
   enrol?: () => Promise<unknown>;
 };
 
-const used = (r: { created_at: number; last_used_at: number | null }) =>
-  `Added ${ago(r.created_at)}, ${r.last_used_at ? `last used ${ago(r.last_used_at)}` : "not used yet"}`;
+/** `kind`, if the title doesn't say what it is. */
+const used = (r: { created_at: number; last_used_at: number | null }, kind?: string) =>
+  `${kind ? `${kind}, added` : "Added"} ${ago(r.created_at)}, ${r.last_used_at ? `last used ${ago(r.last_used_at)}` : "not used yet"}`;
 
 function rows(info: VaultInfo): Row[] {
   const unlockers = info.unlockers.map((u): Row => {
@@ -36,7 +39,8 @@ function rows(info: VaultInfo): Row[] {
         id,
         icon: <Fingerprint />,
         title: u.name ?? "Passkey",
-        detail: used(u),
+        detail: used(u, "Passkey"),
+        question: `Remove the passkey “${u.name ?? "Passkey"}”?`,
         unlocks: true,
         remove: () => vaultApi.deletePasskey(passkey_id),
       };
@@ -46,6 +50,7 @@ function rows(info: VaultInfo): Row[] {
         icon: <KeyRound />,
         title: "Passphrase",
         detail: used(u),
+        question: "Remove your passphrase?",
         unlocks: true,
         remove: () => vaultApi.deleteUnlocker(id),
       };
@@ -59,7 +64,8 @@ function rows(info: VaultInfo): Row[] {
         id: p.id,
         icon: <Fingerprint />,
         title: p.name,
-        detail: "Can't unlock yet",
+        detail: "Passkey, can't unlock your vault yet",
+        question: `Remove the passkey “${p.name}”?`,
         remove: () => vaultApi.deletePasskey(p.id),
         enrol: () => vaultWithPasskey(p.id),
       }),
@@ -116,13 +122,14 @@ export function VaultSettings({ onCode }: { onCode: (code: string) => void }) {
                 Finish
               </Button>
             )}
-            {r.remove && (
+            {r.remove && !(r.unlocks && onlyOne) && (
               <Button
                 variant="ghost"
                 size="icon-sm"
+                className="-mr-2 pointer-coarse:-mr-3"
                 aria-label={`Remove ${r.title}`}
-                title={r.unlocks && onlyOne ? "Add another passkey or passphrase first" : undefined}
-                disabled={act.isPending || (r.unlocks && onlyOne)}
+                title="Remove"
+                disabled={act.isPending}
                 onClick={() => setRemoving(r)}
               >
                 <Trash2 />
@@ -131,6 +138,11 @@ export function VaultSettings({ onCode }: { onCode: (code: string) => void }) {
           </li>
         ))}
       </ul>
+      {onlyOne && (
+        <p className="text-muted-foreground text-[13px]">
+          To remove your only passkey or passphrase, add another way to unlock first.
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
         <Button
           size="sm"
@@ -171,7 +183,7 @@ export function VaultSettings({ onCode }: { onCode: (code: string) => void }) {
       <Dialog
         open={removing !== null}
         onOpenChange={(open) => !open && setRemoving(null)}
-        title={`Remove ${removing?.title ?? ""}?`}
+        title={removing?.question ?? ""}
         description="It won't be able to unlock your vault any more."
       >
         {removing?.remove && (
@@ -188,6 +200,7 @@ function NewPassphrase({ minChars, onDone }: { minChars: number; onDone: () => v
     <>
       <ErrorNote error={set.error} />
       <PassphraseForm
+        actions={(submit) => <DialogActions>{submit}</DialogActions>}
         minChars={minChars}
         submitLabel="Save passphrase"
         busy={set.isPending}

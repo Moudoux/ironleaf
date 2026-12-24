@@ -132,14 +132,14 @@ export function leafColour(s: Secret, now: number): string {
   return "text-leaf-brown";
 }
 
-const REASONS = { expired: "Expired", views: "Viewed for the last time", revoked: "Revoked" };
+const REASONS = { expired: "Expired", views: "Viewed for the last time", revoked: "Destroyed by you" };
 const reasonText = (s: Secret) => REASONS[s.reason ?? (s.state === "closing" ? "views" : "expired")];
 /** "Expired 2 hours ago" */
 export const endText = (s: Secret, now: number) =>
   isClosing(s, now) ? `${reasonText(s)}, files going soon` : `${reasonText(s)} ${ago(s.destroyed_at ?? s.expires_at)}`;
 
 export const viewsText = (s: Secret) =>
-  s.view_limit === null ? count(s.views, "view") : `${s.views} of ${count(s.view_limit, "view")}`;
+  s.view_limit === null ? count(s.views, "view") : `${s.views} of ${count(s.view_limit, "view")} used`;
 
 export const timeLeft = (s: Secret, now: number) => `${duration(s.expires_at - now)} left`;
 

@@ -3,6 +3,7 @@ import { Link } from "wouter";
 
 import { ErrorNote, Loading } from "@/components/Frame";
 import { Leaf, SecretLeaf } from "@/components/Leaf";
+import { Section } from "@/components/Section";
 import { Button } from "@/components/ui/button";
 import { endText, isLive, timeLeft, useNow, useSecrets, viewsText } from "@/lib/secrets";
 import type { Secret, VaultState } from "@/lib/types";
@@ -24,7 +25,7 @@ function Empty({ title, action, children }: { title: string; action: React.React
     <div className="flex flex-col items-center gap-3 py-16 text-center">
       <Leaf className="text-leaf-green size-12" />
       <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-      <p className="text-muted-foreground max-w-sm text-sm">{children}</p>
+      <p className="text-muted-foreground max-w-sm text-sm text-pretty">{children}</p>
       <Button asChild className="mt-2">
         {action}
       </Button>
@@ -39,8 +40,8 @@ function Secrets() {
   if (secrets.data.length === 0)
     return (
       <Empty title="Nothing shared yet" action={<Link href="/new">New secret</Link>}>
-        Write something down or add files, choose how long it lives, and send the link. Your links work while your vault is unlocked:
-        after the server restarts, unlock it again.
+        Write some text or add files, choose how long they last, and send the link. Your links work while your vault is
+        unlocked. After the server restarts, unlock it again.
       </Empty>
     );
   const live = secrets.data.filter((s) => isLive(s, now));
@@ -58,9 +59,12 @@ function Secrets() {
         </div>
         {live.length > 0 ? (
           <>
-            <p className="text-muted-foreground flex items-center gap-2 text-[13px]">
-              <span aria-hidden="true" className="bg-ok size-2 shrink-0 rounded-full" />
-              Your links work, until you lock your vault or the server restarts.
+            <p className="text-muted-foreground flex items-start gap-2 text-[13px]">
+              {/* As tall as a line, so the dot is in the middle of the first one. */}
+              <span aria-hidden="true" className="flex h-lh shrink-0 items-center">
+                <span className="bg-ok size-2 rounded-full" />
+              </span>
+              Your links work until you lock your vault or the server restarts.
             </p>
             <List secrets={live} now={now} />
           </>
@@ -71,15 +75,9 @@ function Secrets() {
         )}
       </div>
       {gone.length > 0 && (
-        <section aria-labelledby="gone" className="space-y-3">
-          <div>
-            <h2 id="gone" className="text-[15px] font-semibold tracking-tight">
-              Destroyed
-            </h2>
-            <p className="text-muted-foreground text-[13px]">What's left is the label, dates and log, for 90 days.</p>
-          </div>
+        <Section title="Destroyed" description="Only the label, dates and log are left. They're kept for 90 days.">
           <List secrets={gone} now={now} />
-        </section>
+        </Section>
       )}
     </div>
   );
@@ -101,7 +99,7 @@ function List({ secrets, now }: { secrets: Secret[]; now: number }) {
                 <span className={cn("block truncate text-sm font-medium", s.label === null && "text-muted-foreground")}>
                   {s.label ?? "No label"}
                 </span>
-                <span className="text-muted-foreground block text-[13px]">
+                <span className="text-muted-foreground block text-[13px] text-pretty">
                   {live
                     ? `${timeLeft(s, now)}, ${viewsText(s)}${s.files > 0 ? `, ${count(s.files, "file")}` : ""}`
                     : endText(s, now)}

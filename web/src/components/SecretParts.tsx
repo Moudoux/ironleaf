@@ -1,7 +1,7 @@
 // Pieces shared by the screens for creating, managing and viewing secrets.
 
 import { Check, Copy, Download, File } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 
 import { Segmented } from "@/components/ui/choice";
 import { Input } from "@/components/ui/input";
@@ -10,7 +10,7 @@ import { type Lifetime, PRESETS, UNITS, type Unit } from "@/lib/lifetime";
 import type { FileInfo } from "@/lib/types";
 import { fileSize } from "@/lib/utils";
 
-/** Copies `text`. Says so if the browser won't, since the text can still be selected. */
+/** Copies `text`, and says so for a moment. If the browser won't, the text can still be selected. */
 export function CopyButton({
   text,
   label = "Copy",
@@ -23,6 +23,12 @@ export function CopyButton({
   size?: "default" | "sm";
 }) {
   const [state, setState] = useState<"" | "done" | "failed">("");
+  // The clipboard may soon hold something else.
+  useEffect(() => {
+    if (state !== "done") return;
+    const timer = setTimeout(() => setState(""), 2_500);
+    return () => clearTimeout(timer);
+  }, [state]);
   const copy = () => {
     // Not there at all on a plain http address.
     const done = navigator.clipboard?.writeText(text) ?? Promise.reject(new Error("no clipboard"));
@@ -37,7 +43,7 @@ export function CopyButton({
         {state === "done" ? <Check /> : <Copy />} {state === "done" ? "Copied" : label}
       </Button>
       {state === "failed" && (
-        <span role="alert" className="text-destructive text-xs">
+        <span role="alert" className="text-destructive text-[13px]">
           Copying didn't work. Select it and copy it yourself.
         </span>
       )}
@@ -84,12 +90,15 @@ export function FileList({
   );
 }
 
-/** A plain link, so that the browser saves the file as it arrives and shows how far it is. */
+/**
+ * A plain link, so that the browser saves the file as it arrives and shows how far it is. On a
+ * phone only its icon shows, which leaves the room to the file's name.
+ */
 export function DownloadLink({ href, name }: { href: string; name: string }) {
   return (
     <Button asChild variant="outline" size="sm">
-      <a href={href} download aria-label={`Download ${name}`}>
-        <Download /> Download
+      <a href={href} download aria-label={`Download ${name}`} title="Download">
+        <Download /> <span className="max-sm:hidden">Download</span>
       </a>
     </Button>
   );
@@ -136,7 +145,7 @@ export function LifetimePicker({
             aria-label="Unit"
             value={value.unit}
             onChange={(e) => onChange({ ...value, unit: e.target.value as Unit })}
-            className="border-input dark:bg-input/30 bg-background focus-visible:border-ring focus-visible:ring-ring/50 h-9 rounded-md border px-2.5 text-base shadow-xs outline-none focus-visible:ring-[3px] md:text-sm"
+            className="border-input dark:bg-input/30 bg-background focus-visible:border-ring focus-visible:ring-ring/50 h-9 pointer-coarse:h-10 rounded-md border px-2.5 text-base shadow-xs outline-none focus-visible:ring-[3px] pointer-fine:text-sm"
           >
             {Object.keys(UNITS).map((u) => (
               <option key={u}>{u}</option>
@@ -144,8 +153,8 @@ export function LifetimePicker({
           </select>
         </div>
       )}
-      {custom && error && (
-        <p id={id} className="text-destructive text-xs">
+      {error && (
+        <p id={id} className="text-destructive text-[13px]">
           {error}
         </p>
       )}
