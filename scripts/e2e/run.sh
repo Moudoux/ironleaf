@@ -5,6 +5,8 @@
 # scratch/. Chrome is started here, as the sandboxed node can't.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+# In any other locale Chrome can't open a file whose name isn't plain ASCII.
+export LC_ALL=C.UTF-8
 
 mkdir -p scratch
 dir=$(mktemp -d "$PWD/scratch/e2e.XXXXXX")

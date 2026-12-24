@@ -30,6 +30,9 @@ import {
 import type { SecretDetails } from "@/lib/types";
 import { cn, count, duration, fileSize, when } from "@/lib/utils";
 
+/** The least time a secret can be left with, in seconds. */
+const MIN_LIFE = 60;
+
 export function SecretPage({ id }: { id: number }) {
   const secret = useSecret(id);
   if (isNotFound(secret.error))
@@ -58,8 +61,9 @@ function Details({ s }: { s: SecretDetails }) {
   const closing = isClosing(s, now);
   const [dialog, setDialog] = useState<"life" | "limit" | "revoke" | null>(null);
   const close = () => setDialog(null);
-  // One that has a single view left, or less than a minute, can't be tightened any further.
+  // One that has a single view left, or hardly more than a minute, can't be tightened any further.
   const canLower = s.view_limit === null ? s.views < 1000 : s.view_limit - s.views > 1;
+  const canShorten = s.expires_at - now > MIN_LIFE;
 
   return (
     <div className="space-y-8">
@@ -133,9 +137,11 @@ function Details({ s }: { s: SecretDetails }) {
           description="You can only make it stricter. To give more time or views, share it again."
         >
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" onClick={() => setDialog("life")}>
-              <Hourglass /> Shorten its life
-            </Button>
+            {canShorten && (
+              <Button variant="outline" size="sm" onClick={() => setDialog("life")}>
+                <Hourglass /> Shorten its life
+              </Button>
+            )}
             {canLower && (
               <Button variant="outline" size="sm" onClick={() => setDialog("limit")}>
                 <ListMinus /> {s.view_limit === null ? "Limit its views" : "Lower its view limit"}
@@ -249,11 +255,14 @@ function Text({ id }: { id: number }) {
 function Shorten({ s, now, onDone }: { s: SecretDetails; now: number; onDone: () => void }) {
   const left = s.expires_at - now;
   const [life, setLife] = useState<Lifetime>(() =>
-    left > 3600 ? { preset: "3600", amount: "30", unit: "minutes" } : { preset: "custom", amount: "5", unit: "minutes" },
+    left > 3600
+      ? { preset: "3600", amount: "30", unit: "minutes" }
+      : // Something that is still possible, so it doesn't open with an error.
+        { preset: "custom", amount: String(Math.max(1, Math.min(5, Math.floor((left - 1) / 60)))), unit: "minutes" },
   );
   const act = useSecretAction(onDone);
   // The time that counts is when it's sent, so a minute of it is enough.
-  const seconds = lifetimeSeconds(life, 60, left - 1);
+  const seconds = lifetimeSeconds(life, MIN_LIFE, left - 1);
   return (
     <form
       className="space-y-4"

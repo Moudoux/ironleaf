@@ -20,6 +20,8 @@ type Row = {
   detail: string;
   /** Asks before it goes. */
   question?: string;
+  /** What removing it means. */
+  loss?: string;
   remove?: () => Promise<void>;
   /** Opens the vault, so the last one of these can't go. */
   unlocks?: boolean;
@@ -66,6 +68,7 @@ function rows(info: VaultInfo): Row[] {
         title: p.name,
         detail: "Passkey, can't unlock your vault yet",
         question: `Remove the passkey “${p.name}”?`,
+        loss: "It was never set up to unlock your vault, so nothing else changes.",
         remove: () => vaultApi.deletePasskey(p.id),
         enrol: () => vaultWithPasskey(p.id),
       }),
@@ -73,13 +76,21 @@ function rows(info: VaultInfo): Row[] {
   return [...unlockers, ...unfinished];
 }
 
+const DESCRIPTION =
+  "Your secrets are encrypted with a key only you can unlock. It stays unlocked, even after you sign out, until you lock it or the server restarts. While it's locked, your links don't work.";
+
 /** `onCode` gets a new recovery code to show. */
 export function VaultSettings({ onCode }: { onCode: (code: string) => void }) {
   const info = useVaultInfo();
   const act = useVaultAction();
   const [dialog, setDialog] = useState<"passphrase" | "recovery" | null>(null);
   const [removing, setRemoving] = useState<Row | null>(null);
-  if (!info.data) return <ErrorNote error={info.error} />;
+  if (!info.data)
+    return (
+      <Section title="Vault" description={DESCRIPTION}>
+        <ErrorNote error={info.error} />
+      </Section>
+    );
 
   const list = rows(info.data);
   const onlyOne = list.filter((r) => r.unlocks).length <= 1;
@@ -101,7 +112,7 @@ export function VaultSettings({ onCode }: { onCode: (code: string) => void }) {
           <Lock /> Lock now
         </Button>
       }
-      description="Your secrets are encrypted with a key only you can unlock. It stays unlocked, even after you sign out, until you lock it or the server restarts. While it's locked, your links don't work."
+      description={DESCRIPTION}
     >
       <ErrorNote error={act.error} />
       <ul className="bg-card divide-y rounded-xl border">
@@ -159,6 +170,9 @@ export function VaultSettings({ onCode }: { onCode: (code: string) => void }) {
           <RefreshCw /> New recovery code
         </Button>
       </div>
+      {!passkeysSupported() && (
+        <p className="text-muted-foreground text-[13px]">This browser can't use passkeys here.</p>
+      )}
 
       <Dialog
         open={dialog === "passphrase"}
@@ -184,7 +198,7 @@ export function VaultSettings({ onCode }: { onCode: (code: string) => void }) {
         open={removing !== null}
         onOpenChange={(open) => !open && setRemoving(null)}
         title={removing?.question ?? ""}
-        description="It won't be able to unlock your vault any more."
+        description={removing?.loss ?? "It won't be able to unlock your vault any more."}
       >
         {removing?.remove && (
           <Confirm label="Remove" destructive run={removing.remove} onDone={() => setRemoving(null)} />

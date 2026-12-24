@@ -146,7 +146,7 @@ fn message(event: &Event, labels: &[&str], public_url: &str) -> Message {
         Event::Waiting(_) => (
             "waiting",
             format!("Someone is waiting for {yours}"),
-            "They tried its link while your vault is locked. It works once you unlock Ironleaf."
+            "They tried its link while your vault was locked. It works once you unlock Ironleaf."
                 .into(),
             4,
         ),
@@ -173,7 +173,8 @@ fn message(event: &Event, labels: &[&str], public_url: &str) -> Message {
         Event::WrongPasswords(_) => (
             "wrong-passwords",
             format!("Wrong passwords for {yours}"),
-            "Someone with its link keeps trying passwords. If you don't expect that, destroy it."
+            "Someone with its link keeps trying passwords. If you don't expect that, destroy the \
+             secret."
                 .into(),
             4,
         ),

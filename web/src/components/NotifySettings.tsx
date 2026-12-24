@@ -199,7 +199,7 @@ function TokenForm({ url, onDone }: { url: string | null; onDone?: () => void })
         <p id={`${id}-hint`} className="text-muted-foreground text-[13px] break-words">
           Add a source for Ironleaf in{" "}
           {url ? (
-            <a href={url} target="_blank" rel="noreferrer" className="tap-area text-foreground underline underline-offset-4">
+            <a href={url} target="_blank" rel="noreferrer" className="text-foreground underline underline-offset-4">
               Switchboard
             </a>
           ) : (
