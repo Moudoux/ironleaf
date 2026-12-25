@@ -58,4 +58,5 @@ The full list is in `docs/PLAN.md` §2. The ones easiest to break by accident:
   this, so check after `cargo update`. pnpm does.
 - `version` in `Cargo.toml` and `web/package.json` change together. CI tags the release.
 - `pnpm@` is pinned in both `web/package.json` and the `Dockerfile`.
-- Nothing is deployed from here. Changes for the Pi go on PLAN.md's hand-off list.
+- A push to main that passes CI deploys its image to the Pi, through system-config's `bump-image.yml`.
+  Other changes for the Pi go on PLAN.md's hand-off list.

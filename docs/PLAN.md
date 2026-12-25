@@ -404,9 +404,9 @@ Tests that matter most, each shown to fail without the protection it tests:
 
 ### Hand-off for system-config
 
-Nothing is deployed from this project. The changes to make there:
+CI has system-config pin and deploy each new image from main. Everything else is changed there:
 
-1. **Image** pinned in `pi/versions.yaml` after CI publishes it.
+1. **Image** pinned in `pi/versions.yaml`, by hand the first time and then by CI.
 2. **Secrets** in `secrets/services.yaml`: `master_key`, `oidc_client_id` and
    `oidc_client_secret`, with matching cases in `extract-secrets.sh`.
 3. **Pocket ID client** with the callback `https://ironleaf.devops.lan/auth/callback` and PKCE.

@@ -237,3 +237,16 @@ jobs:
             git log --format='- %s' ${previous:+"$previous..HEAD"}
           } > notes.md
           gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --notes-file notes.md
+
+  # Has my Raspberry Pi run the new image: a workflow in system-config looks it up by its commit,
+  # checks it and pins it. BUMP_TOKEN can only trigger workflows there. Skipped in forks.
+  deploy:
+    name: Deploy
+    needs: [merge]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Moudoux/ironleaf'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.BUMP_TOKEN }}
+        run: gh workflow run bump-image.yml -R Moudoux/system-config --ref master -f app=ironleaf -f commit="$GITHUB_SHA"
