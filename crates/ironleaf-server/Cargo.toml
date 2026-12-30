@@ -23,7 +23,7 @@ chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["
 futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4.4"
 # prctl(PR_SET_DUMPABLE) and umask at startup, and the free disk space. Already in the tree via tokio.
-libc = { version = "0.2.191", default-features = false }
+libc = { version = "0.2.192", default-features = false }
 # The SQLite sqlx already bundles, for the time limit per statement (sql_limit.rs).
 libsqlite3-sys = { version = "0.40.0", default-features = false }
 # Checks ID tokens, with keys from the provider's JWKS only (no PEM).
@@ -34,8 +34,8 @@ serde = { version = "1.0.230", default-features = false, features = ["std", "der
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 sha2 = { version = "0.11.3", default-features = false }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "derive"] }
-thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
+thiserror = { version = "2.0.23", default-features = false, features = ["std"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
 tower-http = { version = "0.7.1", default-features = false, features = ["fs"] }
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "env-filter", "std", "ansi"] }

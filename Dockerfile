@@ -7,7 +7,7 @@
 #
 #   docker buildx build --builder rootless --platform linux/arm64 -t ironleaf:dev .
 
-ARG RUST_VERSION=1.100.1
+ARG RUST_VERSION=1.101.0
 ARG NODE_VERSION=26
 ARG XX_VERSION=1.10.0
 
@@ -15,7 +15,7 @@ ARG XX_VERSION=1.10.0
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS web
 WORKDIR /web
 # Keep in step with "packageManager" in web/package.json.
-RUN npm install -g pnpm@12.29.0
+RUN npm install -g pnpm@12.30.1
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile

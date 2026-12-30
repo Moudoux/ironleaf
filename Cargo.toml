@@ -7,7 +7,7 @@ members = ["crates/ironleaf-server"]
 version = "0.5.0"
 edition = "2024"
 license = "MIT"
-rust-version = "1.100"
+rust-version = "1.101"
 
 # As in Ferrofluid: much faster image builds than thin LTO, for a slightly
 # bigger binary. Panics unwind, so one panicking task can't kill the server.
