@@ -148,6 +148,16 @@ export async function openPage({ width = 1280, height = 900, dark = false } = {}
         origin: APP,
         browserContextId,
       }),
+    /** Lets the page read the clipboard, which it needs only to check what was copied. */
+    allowReadingClipboard: () =>
+      call("Browser.setPermission", {
+        permission: { name: "clipboard-read" },
+        setting: "granted",
+        origin: APP,
+        browserContextId,
+      }),
+    /** Makes the page believe its window is in front, or not. */
+    focus: (on) => send("Emulation.setFocusEmulationEnabled", { enabled: on }),
     /** Picks files for an `<input type=file>`, by selector and absolute paths. */
     pick: async (selector, files) => {
       const { root } = await send("DOM.getDocument");

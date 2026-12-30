@@ -105,6 +105,31 @@ export function DownloadLink({ href, name }: { href: string; name: string }) {
   );
 }
 
+/** Beside `DownloadLink`, and like it only an icon on a phone. */
+export function CopyFileButton({
+  name,
+  state,
+  onCopy,
+}: {
+  name: string;
+  state: "" | "copying" | "done";
+  onCopy: () => void;
+}) {
+  const label = { "": "Copy", copying: "Copying…", done: "Copied" }[state];
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      aria-label={`${label} ${name}`}
+      title={label}
+      disabled={state === "copying"}
+      onClick={onCopy}
+    >
+      {state === "done" ? <Check /> : <Copy />} <span className="max-sm:hidden">{label}</span>
+    </Button>
+  );
+}
+
 /** The presets shorter than `max`, or a custom time. */
 export function LifetimePicker({
   label,

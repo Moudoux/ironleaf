@@ -490,7 +490,13 @@ Agreed 2026-12-30. A page, `/clipboard`, where a user puts texts and files to pi
 - **Sealed as secrets are** (section 5), with associated data of its own, so it works only while the vault is unlocked.
   That is on the server, so one unlock is enough for all of a user's devices. Deleting works while it's locked.
 - Files stream through the same code as a secret's (`secrets/files.rs`), so locking, deleting or expiry cuts off a
-  transfer at the next chunk. They are only ever downloaded: there are no previews (invariant 6).
+  transfer at the next chunk. They are never shown: there are no previews (invariant 6).
+- **Pictures and text files can be copied** to the device's own clipboard, with a button beside the download (added
+  2026-12-30). Browsers take only PNG, so the page decodes other pictures (JPEG, WebP, GIF, AVIF, BMP) and converts
+  them, without ever putting them in the document; an animation becomes its first frame. SVG is left out, as it can hold
+  more than a picture. Texts are at most 1 MiB and must be UTF-8. A web page can't put any other file on a clipboard, so
+  those have no button. The browser is handed a promise at the click, as it allows no copy later than a few seconds
+  after one. Leaving the window meanwhile is an error: Wayland may then ignore the copy, and Chrome wouldn't notice.
 - It counts towards the same 1 GB per user and free disk space as secrets. A text is at most 1 MiB, a file 100 MB, and
   there are at most 200 entries.
 - **Nothing is kept of what is gone:** no log, no notifications, no 90 days. The row is deleted, and the WAL emptied.

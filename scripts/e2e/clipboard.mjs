@@ -83,6 +83,102 @@ if (pictures) {
 const wide = await phone.run("document.documentElement.scrollWidth");
 check("it fits a narrow phone", wide <= 320);
 
+// Copied from the page to the device's own clipboard. Half red and half blue, so that a picture that
+// comes out empty or turned around is noticed.
+await pc.allowReadingClipboard();
+await pc.focus(true);
+const pasteMade = (name, type, size = [60, 40]) =>
+  pc.run(`(async () => {
+    const [name, type, [w, h]] = ${JSON.stringify([name, type, size])};
+    const c = new OffscreenCanvas(w, h);
+    const g = c.getContext("2d");
+    g.fillStyle = "#f00";
+    g.fillRect(0, 0, w / 2, h);
+    g.fillStyle = "#00f";
+    g.fillRect(w / 2, 0, w / 2, h);
+    const t = new DataTransfer();
+    t.items.add(new File([await c.convertToBlob({ type })], name, { type }));
+    document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: t, bubbles: true, cancelable: true }));
+  })()`);
+const pasteText = (name, type, bytes) =>
+  pc.run(`(() => {
+    const t = new DataTransfer();
+    t.items.add(new File([new Uint8Array(${JSON.stringify([...bytes])})], ${JSON.stringify(name)}, { type: ${JSON.stringify(type)} }));
+    document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: t, bubbles: true, cancelable: true }));
+  })()`);
+const empty = () => pc.run(`navigator.clipboard.writeText("nothing yet")`);
+const copied = () =>
+  pc.run(`(async () => {
+    const [item] = await navigator.clipboard.read();
+    if (!item.types.includes("image/png")) return (await item.getType("text/plain")).text();
+    const b = await createImageBitmap(await item.getType("image/png"));
+    const g = new OffscreenCanvas(b.width, b.height).getContext("2d");
+    g.drawImage(b, 0, 0);
+    const colour = (x) => {
+      const [r, , bl] = g.getImageData(x, b.height / 2, 1, 1).data;
+      return r > 200 && bl < 50 ? "red" : bl > 200 && r < 50 ? "blue" : "?";
+    };
+    return [b.width, b.height, colour(5), colour(b.width - 5)].join(" ");
+  })()`);
+const button = (label) => pc.until(label, () => pc.run(`!!document.querySelector(${JSON.stringify(`[aria-label="${label}"]`)})`), 20);
+for (const type of ["png", "jpeg", "webp"]) {
+  await pasteMade(`made.${type}`, `image/${type}`);
+  await empty();
+  await pc.click(`Copy made.${type}`);
+  await button(`Copied made.${type}`);
+  check(`a ${type} is copied as a picture`, (await copied()) === "60 40 red blue");
+}
+await pasteText("words.csv", "text/csv", Buffer.from("één,<b>twee</b>\n"));
+await pc.click("Copy words.csv");
+await button("Copied words.csv");
+check("a text file is copied as text", (await copied()) === "één,<b>twee</b>\n");
+check("other files have no such button", !(await pc.run(`!!document.querySelector('[aria-label="Copy notes.bin"]')`)));
+
+// What can't be copied says so, and leaves the clipboard alone.
+await empty();
+await pasteText("latin.txt", "text/plain", [0x63, 0x61, 0x66, 0xe9]);
+await pasteText("broken.jpg", "image/jpeg", [1, 2, 3]);
+for (const name of ["latin.txt", "broken.jpg"]) {
+  await pc.click(`Copy ${name}`);
+  await pc.see("This file can't be read, so it wasn't copied.");
+  await pc.click(`Delete ${name}`);
+  await pc.until("it to go", async () => !(await pc.text()).includes(name));
+}
+await pasteText("broken.png", "image/png", [1, 2, 3]);
+await pc.click("Copy broken.png");
+await pc.see("The browser didn't copy it. Download it instead.");
+await pc.click("Delete broken.png");
+check("the clipboard still has what it had", (await copied()) === "nothing yet");
+
+// Chrome allows a copy for 5 seconds after a click, and a big file takes longer than that.
+await pasteMade("slow.jpeg", "image/jpeg", [4000, 3000]);
+await button("Copy slow.jpeg");
+await pc.send("Network.emulateNetworkConditions", {
+  offline: false,
+  latency: 7000,
+  downloadThroughput: -1,
+  uploadThroughput: -1,
+});
+await pc.click("Copy slow.jpeg");
+await button("Copying… slow.jpeg");
+await button("Copied slow.jpeg");
+check("a slow one is copied too", (await copied()) === "4000 3000 red blue");
+// The desktop may ignore a window that was left meanwhile, so it must not say "Copied".
+await empty();
+await button("Copy slow.jpeg");
+await pc.click("Copy slow.jpeg");
+await button("Copying… slow.jpeg");
+await pc.run("document.hasFocus = () => false");
+await pc.see("It wasn't copied, as you left this window.", 20);
+await pc.run("delete document.hasFocus");
+check("nothing is copied after leaving the window", (await copied()) === "nothing yet");
+await pc.send("Network.emulateNetworkConditions", {
+  offline: false,
+  latency: 0,
+  downloadThroughput: -1,
+  uploadThroughput: -1,
+});
+
 // Refused, with what came after it, and cancelled.
 await pc.pick("input[type=file]", [huge.path, other.path]);
 await pc.see("“huge.bin” wasn't saved. That's too much: the most is 40 MB. The file after it wasn't sent either.");

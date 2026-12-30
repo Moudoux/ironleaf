@@ -20,13 +20,10 @@ export const isNotFound = (e: unknown) => e instanceof ApiError && e.status === 
 /** The vault is locked or not set up. */
 export const isLocked = (e: unknown) => e instanceof ApiError && e.status === 423;
 
-export async function api<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { accept: "application/json" };
-  if (method !== "GET") headers["x-ironleaf-csrf"] = "1";
-  if (body !== undefined) headers["content-type"] = "application/json";
+async function request(path: string, init: RequestInit): Promise<Response> {
   let res: Response;
   try {
-    res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    res = await fetch(path, init);
   } catch {
     throw new ApiError(0, "Can't reach the Ironleaf server.");
   }
@@ -34,7 +31,25 @@ export async function api<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: 
     const error = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error;
     throw new ApiError(res.status, typeof error === "string" ? error : `The server answered with error ${res.status}.`);
   }
+  return res;
+}
+
+export async function api<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (method !== "GET") headers["x-ironleaf-csrf"] = "1";
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const res = await request(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   return (res.status === 204 ? undefined : await res.json()) as T;
+}
+
+/** A file for the page itself to use. To save one, a link is better. */
+export async function download(path: string, signal: AbortSignal): Promise<Blob> {
+  const res = await request(path, { signal });
+  try {
+    return await res.blob();
+  } catch {
+    throw new ApiError(0, "The file didn't arrive whole. Please try again.");
+  }
 }
 
 /** Sends a file as it is. Not with `fetch`, which can't say how far it got. */
