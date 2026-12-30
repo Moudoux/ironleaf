@@ -3,6 +3,7 @@
 import { Check, Copy, Download, File } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 
+import { DriftingLeaves } from "@/components/Leaf";
 import { Segmented } from "@/components/ui/choice";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -52,11 +53,11 @@ export function CopyButton({
 }
 
 /** A secret's text, exactly as written: nothing in it is rendered or made a link. */
-export function SecretText({ text }: { text: string }) {
+export function SecretText({ text, label = "The secret" }: { text: string; label?: string }) {
   return (
     <pre
       tabIndex={0}
-      aria-label="The secret"
+      aria-label={label}
       className="bg-muted/60 scroll-thin focus-visible:ring-ring/50 relative max-h-[50dvh] overflow-auto rounded-lg border px-3.5 py-3 text-left font-mono text-[13px] leading-relaxed wrap-anywhere whitespace-pre-wrap outline-none focus-visible:ring-[3px]"
     >
       {text}
@@ -158,6 +159,36 @@ export function LifetimePicker({
           {error}
         </p>
       )}
+    </div>
+  );
+}
+
+/** How far files that are being sent have got. */
+export function Progress({ sent, total, onCancel }: { sent: number; total: number; onCancel: () => void }) {
+  const id = useId();
+  const percent = total === 0 ? 100 : Math.floor((sent / total) * 100);
+  return (
+    <div className="bg-card space-y-2.5 rounded-xl border p-4">
+      <DriftingLeaves late />
+      <div className="flex items-center gap-3 text-sm">
+        <span id={id} className="min-w-0 flex-1 tabular-nums">
+          {sent < total ? `Sent ${fileSize(sent)} of ${fileSize(total)}` : "Saving…"}
+        </span>
+        <Button variant="outline" size="sm" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+      <div
+        role="progressbar"
+        aria-labelledby={id}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent}
+        className="bg-muted h-1.5 overflow-hidden rounded-full"
+      >
+        <div className="bg-brand h-full rounded-full transition-[width] duration-200" style={{ width: `${percent}%` }} />
+      </div>
+      <p className="text-muted-foreground text-[13px]">Keep this page open until it's done.</p>
     </div>
   );
 }

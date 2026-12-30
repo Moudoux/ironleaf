@@ -10,9 +10,10 @@ changing anything, and update it when a decision changes. Its §14 says what is 
   `config.rs` (`IRONLEAF_*`), `http.rs` (router, headers, web app), `auth/` (OIDC, sessions, CSRF
   header), `vault/` (data keys, unlocking), `secrets/` (`routes.rs` for owners, `links.rs` for
   visitors, `files.rs` for streaming files in and out, `grants.rs` for who may download, sealing and the
-  sweeper, `audit.rs` for each secret's log), `blobs.rs` (sealed contents on disk), `notify.rs` (Switchboard:
+  sweeper, `audit.rs` for each secret's log), `clips.rs` (the clipboard, PLAN.md §17; its files go through
+  `secrets/files.rs`), `blobs.rs` (sealed contents on disk), `notify.rs` (Switchboard:
   client, settings, what is said; `notify/fake.rs` is a Switchboard for tests), `throttle.rs` (request and
-  guess limits, client address), `db.rs`, `db/secrets.rs`, `db/events.rs` and `db/notify.rs` (SQLite, migrations, all queries),
+  guess limits, client address), `db.rs`, `db/secrets.rs`, `db/clips.rs`, `db/events.rs` and `db/notify.rs` (SQLite, migrations, all queries),
   `crypto.rs` (sealing, key derivation), `sql_limit.rs` (time
   limit per statement). `tests.rs` has the harness for tests through the API.
 - `scripts/e2e/`: tests in a real Chrome. `cdp.mjs` drives it with real mouse events; `run.sh` gives any
@@ -23,8 +24,8 @@ changing anything, and update it when a decision changes. Its §14 says what is 
 ## Commands
 
 - `just check`: what CI runs (fmt, clippy with `-D warnings`, tests, lint, UI build).
-- `just e2e`: the link through a full sign-in, and files and photos there and back, in Chrome. Not in CI, so run it
-  after changing `/s`, sign-in, files or `lib/link.ts`.
+- `just e2e`: the link through a full sign-in, files and photos there and back, and the clipboard, in Chrome. Not in
+  CI, so run it after changing `/s`, `/clipboard`, sign-in, files or `lib/link.ts`.
 - `just audit`: `cargo audit -D warnings`. It must stay clean.
 - `just dev`: server on :8080 and Vite on :5173. Open `http://localhost:5173`, not 127.0.0.1.
   "Dev sign-in" needs no provider (`IRONLEAF_DEV=1`).
@@ -48,7 +49,9 @@ The full list is in `docs/PLAN.md` §2. The ones easiest to break by accident:
 - **`Notifier::tell` comes after the commit** and is never awaited for Switchboard. Nothing private goes in a
   notification; the label only by choice, and only while the vault is open.
 - **Write transactions start with `BEGIN IMMEDIATE`.**
-- **Nothing extends a secret's life** past 30 days or loosens its rules.
+- **Nothing extends a secret's life** past 30 days or loosens its rules. A clip's is at most 7 days.
+- **The clipboard can't be shared**, in any way. Every query for it names the owner.
+- **Every blob file is named by a row that `rows::blob_files` finds**, or the sweeper deletes it.
 
 ## Working rules
 

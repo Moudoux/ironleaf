@@ -131,7 +131,7 @@ export function Unlock() {
         open={resetting}
         onOpenChange={setResetting}
         title="Erase and start over?"
-        description="Without a passkey, passphrase or recovery code nobody can open your vault, so this is the only way forward. It destroys all your secrets and their logs, forgets your notification settings, and every link you've sent stops working for good."
+        description="Without a passkey, passphrase or recovery code nobody can open your vault, so this is the only way forward. It destroys all your secrets and their logs, clears your clipboard, forgets your notification settings, and every link you've sent stops working for good."
       >
         <Reset phrase={info.data.reset_phrase} />
       </Dialog>

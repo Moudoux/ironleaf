@@ -7,7 +7,7 @@ export const errorText = (e: unknown) => (e instanceof Error ? e.message : Strin
 
 const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 
-const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+const plural = (n: number, unit: string, units = `${unit}s`) => `${n} ${n === 1 ? unit : units}`;
 
 /** "3 views" */
 export const count = plural;

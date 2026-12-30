@@ -194,6 +194,25 @@ export interface NewSecret {
   view_limit?: number;
 }
 
+// clips.rs
+
+/** One of `GET /api/clips` */
+export interface Clip {
+  id: number;
+  /** Null for a text, which is at `/api/clips/{id}/text`. A file is at `/api/clips/{id}/file`. */
+  file: Pick<FileInfo, "name" | "type"> | null;
+  /** In bytes. */
+  size: number;
+  added_at: number;
+  expires_at: number;
+}
+
+/** `POST /api/clips`: a text, or a file that is sent after it. */
+export type NewClip = ({ text: string } | { file: FileInfo }) & {
+  /** Seconds. */
+  lifetime: number;
+};
+
 // secrets/links.rs
 
 /** `POST /api/link/open` */

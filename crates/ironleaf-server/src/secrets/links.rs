@@ -16,6 +16,7 @@ use super::grants::{GRANT, NewGrant};
 use super::{FileInfo, Guess, files, list_files, open_cek, open_field_bytes, read_text};
 use crate::AppState;
 use crate::auth;
+use crate::crypto::secret_aad;
 use crate::db::secrets::{self as rows, Linked};
 use crate::error::{AppError, AppResult};
 use crate::notify::Event;
@@ -224,7 +225,7 @@ async fn show(
     }
 
     let read = async {
-        let cek = open_cek(&key, s.id, &s.cek)?;
+        let cek = open_cek(&key, &secret_aad(s.id, "cek"), &s.cek)?;
         let text = read_text(st, &cek, s.id).await?;
         for f in rows::files(&st.db, s.id).await? {
             files::check_whole(st, &f).await?;

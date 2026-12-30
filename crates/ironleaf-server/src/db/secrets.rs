@@ -41,22 +41,28 @@ pub async fn count_open(tx: &mut SqliteConnection, owner_id: i64) -> Sql<i64> {
     .await
 }
 
-/// What the owner's secrets take up, drafts included, in bytes. Those that have
-/// expired count until they are swept up, as their files are still there.
+/// What the owner's secrets and clipboard take up, with what is still on its way,
+/// in bytes. Those that have expired count until they are swept up, as their files
+/// are still there.
 pub async fn stored(db: impl SqliteExecutor<'_>, owner_id: i64) -> Sql<i64> {
     sqlx::query_scalar(
-        "SELECT coalesce(sum(size), 0) FROM secrets WHERE owner_id = ? AND state != 'destroyed'",
+        "SELECT (SELECT coalesce(sum(size), 0) FROM secrets
+                 WHERE owner_id = ?1 AND state != 'destroyed')
+              + (SELECT coalesce(sum(size), 0) FROM clips WHERE owner_id = ?1)",
     )
     .bind(owner_id)
     .fetch_one(db)
     .await
 }
 
-/// What everyone's drafts are still to put on the disk, in bytes.
+/// What everyone's drafts and clipboards are still to put on the disk, in bytes.
 pub async fn awaited(tx: &mut SqliteConnection) -> Sql<i64> {
-    sqlx::query_scalar("SELECT coalesce(sum(size), 0) FROM blobs WHERE NOT stored")
-        .fetch_one(tx)
-        .await
+    sqlx::query_scalar(
+        "SELECT (SELECT coalesce(sum(size), 0) FROM blobs WHERE NOT stored)
+              + (SELECT coalesce(sum(size), 0) FROM clips WHERE added_at IS NULL)",
+    )
+    .fetch_one(tx)
+    .await
 }
 
 /// Makes an empty draft; its ID is needed to seal what goes in it.
@@ -756,8 +762,10 @@ pub async fn sweep(
     Ok(over.into_iter().map(swept).collect())
 }
 
+/// Every blob file that belongs to something, the clipboard's too: the sweeper
+/// deletes all others.
 pub async fn blob_files(db: &SqlitePool) -> Sql<Vec<String>> {
-    sqlx::query_scalar("SELECT file FROM blobs")
+    sqlx::query_scalar("SELECT file FROM blobs UNION ALL SELECT file FROM clips")
         .fetch_all(db)
         .await
 }

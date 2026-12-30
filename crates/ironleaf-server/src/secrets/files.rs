@@ -24,8 +24,9 @@ use crate::AppState;
 use crate::blobs::BlobWriter;
 use crate::crypto::{
     self, BlobOpener, BlobSealer, CHUNK, HEADER_LEN, Plaintext, SEALED_CHUNK, UserKey, blob_aad,
-    blob_key, meta_aad, meta_key,
+    blob_key, clip_aad, meta_aad, meta_key, secret_aad,
 };
+use crate::db::clips;
 use crate::db::secrets::{self as rows, FileRow};
 use crate::error::{AppError, AppResult};
 use crate::vault;
@@ -38,6 +39,8 @@ const OWNER_DOWNLOAD: Duration = if cfg!(test) {
 } else {
     MAX_DOWNLOAD
 };
+const MAX_NAME_BYTES: usize = 255;
+const MAX_TYPE_BYTES: usize = 127;
 /// How often a download nobody is reading checks whether it may go on.
 const CHECK_EVERY: Duration = Duration::from_secs(1);
 
@@ -51,15 +54,79 @@ pub struct Meta {
     pub kind: String,
 }
 
-pub fn seal_meta(cek: &[u8; 32], id: i64, blob_id: i64, meta: &Meta) -> AppResult<Vec<u8>> {
-    let json = Zeroizing::new(serde_json::to_vec(meta)?);
-    let key = meta_key(cek, blob_id);
-    Ok(crypto::seal_with(&key, &meta_aad(id, blob_id), &json)?)
+/// A file that will be uploaded, as it's announced.
+#[derive(Deserialize)]
+pub struct FileBody {
+    name: String,
+    #[serde(rename = "type", default)]
+    kind: String,
+    pub size: u64,
 }
 
-pub fn open_meta(cek: &[u8; 32], id: i64, f: &FileRow) -> AppResult<Meta> {
-    let key = meta_key(cek, f.blob_id);
-    let json = crypto::open_with(&key, &meta_aad(id, f.blob_id), &f.meta)?;
+impl FileBody {
+    /// What it will be called.
+    pub fn meta(self) -> AppResult<Meta> {
+        let name = clean_name(&self.name);
+        if name.len() > MAX_NAME_BYTES {
+            return Err(AppError::BadRequest(
+                "One of the files has too long a name.".into(),
+            ));
+        }
+        // Only for show, so anything odd is left out rather than refused.
+        let fine =
+            self.kind.len() <= MAX_TYPE_BYTES && self.kind.bytes().all(|b| b.is_ascii_graphic());
+        let kind = if fine { self.kind } else { String::new() };
+        Ok(Meta { name, kind })
+    }
+}
+
+/// What a file belongs to.
+#[derive(Debug, Clone, Copy)]
+pub enum Item {
+    Secret(i64),
+    Clip(i64),
+}
+
+impl Item {
+    /// Additional data for every chunk of the contents.
+    fn aad(self, blob_id: i64) -> Vec<u8> {
+        match self {
+            Self::Secret(id) => blob_aad(id, blob_id),
+            Self::Clip(id) => clip_aad(id, "contents"),
+        }
+    }
+
+    /// Additional data for what the file is called.
+    fn meta_aad(self, blob_id: i64) -> Vec<u8> {
+        match self {
+            Self::Secret(id) => meta_aad(id, blob_id),
+            Self::Clip(id) => clip_aad(id, "meta"),
+        }
+    }
+
+    async fn mark_stored(self, st: &AppState, blob_id: i64) -> AppResult<bool> {
+        Ok(match self {
+            Self::Secret(_) => rows::mark_stored(&st.db, blob_id).await?,
+            Self::Clip(id) => clips::mark_stored(&st.db, id).await?,
+        })
+    }
+
+    async fn still_there(self, st: &AppState) -> AppResult<bool> {
+        Ok(match self {
+            Self::Secret(id) => rows::still_there(&st.db, id).await?,
+            Self::Clip(id) => clips::still_there(&st.db, id).await?,
+        })
+    }
+}
+
+/// `blob_id` is the clip's own ID for a clip, which has one blob.
+pub fn seal_meta(cek: &[u8; 32], blob_id: i64, aad: &[u8], meta: &Meta) -> AppResult<Vec<u8>> {
+    let json = Zeroizing::new(serde_json::to_vec(meta)?);
+    Ok(crypto::seal_with(&meta_key(cek, blob_id), aad, &json)?)
+}
+
+pub fn open_meta(cek: &[u8; 32], blob_id: i64, aad: &[u8], sealed: &[u8]) -> AppResult<Meta> {
+    let json = crypto::open_with(&meta_key(cek, blob_id), aad, sealed)?;
     Ok(serde_json::from_slice(&json)?)
 }
 
@@ -87,20 +154,35 @@ async fn still_unlocked(st: &AppState, uid: i64, key: &Weak<UserKey>) -> AppResu
     ))
 }
 
-/// Seals the draft's file number `n` as it arrives. Whatever ends it early, even
-/// the request being dropped, leaves nothing of it on the disk.
+/// Seals the draft's file number `n` as it arrives.
 pub async fn store(st: &AppState, uid: i64, id: i64, n: i64, body: Body) -> AppResult<()> {
     let key = vault::require(st, uid).await?;
     let (cek, f) = rows::draft_file(&st.db, uid, id, n)
         .await?
         .ok_or(AppError::NotFound)?;
+    let cek = open_cek(&key, &secret_aad(id, "cek"), &cek)?;
+    receive(st, uid, Item::Secret(id), &key, &cek, f, body).await
+}
+
+/// Seals a file as it arrives. Whatever ends it early, even the request being
+/// dropped, leaves nothing of it on the disk. Only for callers that checked that
+/// `item` is the user's and still waits for it.
+pub async fn receive(
+    st: &AppState,
+    uid: i64,
+    item: Item,
+    key: &Arc<UserKey>,
+    cek: &[u8; 32],
+    f: FileRow,
+    body: Body,
+) -> AppResult<()> {
     let twice = || AppError::Conflict("That file is here already, or on its way.".into());
     if f.stored {
         return Err(twice());
     }
-    let blob_key = blob_key(open_cek(&key, id, &cek)?.as_ref(), f.blob_id);
-    let key = Arc::downgrade(&key);
-    let (mut sealer, header) = BlobSealer::new(&blob_key, blob_aad(id, f.blob_id))?;
+    let blob_key = blob_key(cek, f.blob_id);
+    let key = Arc::downgrade(key);
+    let (mut sealer, header) = BlobSealer::new(&blob_key, item.aad(f.blob_id))?;
     let mut blob = st.blobs.create(&f.file).await?.ok_or_else(twice)?;
     blob = blocking(move || {
         blob.write(&header).map_err(disk)?;
@@ -155,7 +237,7 @@ pub async fn store(st: &AppState, uid: i64, id: i64, n: i64, body: Body) -> AppR
     // To its end even if the request is dropped, or a whole file could be deleted
     // whose row says it's there.
     let st = st.clone();
-    let task = tokio::spawn(async move { keep(&st, uid, key, f.blob_id, blob).await });
+    let task = tokio::spawn(async move { keep(&st, uid, key, item, f.blob_id, blob).await });
     task.await
         .unwrap_or_else(|e| Err(AppError::Internal(format!("keeping a file: {e}"))))
 }
@@ -166,12 +248,13 @@ async fn keep(
     st: &AppState,
     uid: i64,
     key: Weak<UserKey>,
+    item: Item,
     blob_id: i64,
     blob: BlobWriter,
 ) -> AppResult<()> {
     let _held = st.vaults.transition(uid).await;
     still_unlocked(st, uid, &key).await?;
-    if !rows::mark_stored(&st.db, blob_id).await? {
+    if !item.mark_stored(st, blob_id).await? {
         return Err(AppError::Conflict(
             "It took more than an hour, or was cancelled. Please create it again.".into(),
         ));
@@ -191,7 +274,7 @@ enum Piece {
 struct Download {
     st: AppState,
     owner_id: i64,
-    secret_id: i64,
+    item: Item,
     key: Weak<UserKey>,
     file: String,
     size: u64,
@@ -219,19 +302,8 @@ pub async fn send(
     let (cek, f) = rows::file(&st.db, secret_id, n)
         .await?
         .ok_or(AppError::NotFound)?;
-    let cek = open_cek(&key, secret_id, &cek)?;
-    let name = open_meta(&cek, secret_id, &f)?.name;
-    let blob_key = blob_key(cek.as_ref(), f.blob_id);
-    let size = f.size as u64;
-    check_whole(st, &f).await?;
-
-    let (blobs, file) = (st.blobs.clone(), f.file.clone());
-    let aad = blob_aad(secret_id, f.blob_id);
-    let opener = blocking(move || {
-        let header = blobs.read_at(&file, 0, HEADER_LEN).map_err(disk)?;
-        Ok(BlobOpener::new(&blob_key, aad, &header)?)
-    })
-    .await?;
+    let cek = open_cek(&key, &secret_aad(secret_id, "cek"), &cek)?;
+    let ready = prepare(st, owner_id, Item::Secret(secret_id), &key, &cek, f).await?;
     let kind = match &running {
         Some(_) => Kind::Downloaded { file: n },
         None => Kind::OwnerOpened { file: Some(n) },
@@ -243,43 +315,90 @@ pub async fn send(
     {
         return Err(AppError::NotFound);
     }
+    Ok(ready.send(running))
+}
+
+/// A file that is all there, of which nothing has been sent.
+pub struct Ready {
+    download: Download,
+    opener: BlobOpener,
+    name: String,
+}
+
+/// Only for callers that checked who is asking.
+pub async fn prepare(
+    st: &AppState,
+    owner_id: i64,
+    item: Item,
+    key: &Arc<UserKey>,
+    cek: &[u8; 32],
+    f: FileRow,
+) -> AppResult<Ready> {
+    let name = open_meta(cek, f.blob_id, &item.meta_aad(f.blob_id), &f.meta)?.name;
+    let blob_key = blob_key(cek, f.blob_id);
+    check_whole(st, &f).await?;
+    let (blobs, file) = (st.blobs.clone(), f.file.clone());
+    let aad = item.aad(f.blob_id);
+    let opener = blocking(move || {
+        let header = blobs.read_at(&file, 0, HEADER_LEN).map_err(disk)?;
+        Ok(BlobOpener::new(&blob_key, aad, &header)?)
+    })
+    .await?;
     let download = Download {
         st: st.clone(),
         owner_id,
-        secret_id,
-        key: Arc::downgrade(&key),
+        item,
+        key: Arc::downgrade(key),
         file: f.file,
-        size,
+        size: f.size as u64,
         until: Instant::now() + OWNER_DOWNLOAD,
-        running,
+        running: None,
     };
-    // One chunk waits while another is on its way out.
-    let (tx, rx) = mpsc::channel(1);
-    tokio::spawn(async move {
-        match download.run(opener, &tx).await {
-            Ok(true) => {}
-            Ok(false) => tracing::info!(secret_id, "a download was cut off"),
-            Err(e) => tracing::error!(secret_id, error = ?e, "a download failed"),
-        }
-    });
-    let body = stream::unfold(Some(rx), |rx| async move {
-        let mut rx = rx?;
-        match rx.recv().await {
-            Some(Piece::Data(data)) => Some((Ok(data), Some(rx))),
-            Some(Piece::End) => None,
-            // Breaks the connection, so that it never passes for the whole file.
-            None => Some((Err(io::Error::other("the download was cut off")), None)),
-        }
-    });
-    let headers = [
-        (
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/octet-stream"),
-        ),
-        (header::CONTENT_LENGTH, HeaderValue::from(size)),
-        (header::CONTENT_DISPOSITION, attachment(&name)),
-    ];
-    Ok((headers, Body::from_stream(body)).into_response())
+    Ok(Ready {
+        download,
+        opener,
+        name,
+    })
+}
+
+impl Ready {
+    /// `running` is a visitor's; an owner has none.
+    pub fn send(self, running: Option<Running>) -> Response {
+        let Self {
+            mut download,
+            opener,
+            name,
+        } = self;
+        download.running = running;
+        let (size, item) = (download.size, download.item);
+        // One chunk waits while another is on its way out.
+        let (tx, rx) = mpsc::channel(1);
+        tokio::spawn(async move {
+            match download.run(opener, &tx).await {
+                Ok(true) => {}
+                Ok(false) => tracing::info!(?item, "a download was cut off"),
+                Err(e) => tracing::error!(?item, error = ?e, "a download failed"),
+            }
+        });
+        let body = stream::unfold(Some(rx), |rx| async move {
+            let mut rx = rx?;
+            match rx.recv().await {
+                Some(Piece::Data(data)) => Some((Ok(data), Some(rx))),
+                Some(Piece::End) => None,
+                // Breaks the connection, so that it never passes for the whole file.
+                None => Some((Err(io::Error::other("the download was cut off")), None)),
+            }
+        });
+        let headers = [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            ),
+            (header::CONTENT_LENGTH, HeaderValue::from(size)),
+            (header::CONTENT_DISPOSITION, attachment(&name)),
+        ];
+        (headers, Body::from_stream(body)).into_response()
+    }
 }
 
 /// Catches a blob that is missing or cut short before anything is sent, or a
@@ -293,7 +412,7 @@ pub async fn check_whole(st: &AppState, f: &FileRow) -> AppResult<()> {
 }
 
 impl Download {
-    /// Asked at every chunk. The secret may have been revoked or have expired,
+    /// Asked at every chunk. It may have been revoked or cleared, or have expired,
     /// which ends downloads at once.
     async fn may_go_on(&self) -> AppResult<bool> {
         let in_time = match &self.running {
@@ -302,7 +421,7 @@ impl Download {
         };
         Ok(in_time
             && self.st.vaults.still(self.owner_id, &self.key)
-            && rows::still_there(&self.st.db, self.secret_id).await?)
+            && self.item.still_there(&self.st).await?)
     }
 
     /// False if it was cut off, or nobody wants the rest.

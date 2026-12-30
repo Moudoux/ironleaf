@@ -1,11 +1,11 @@
 # Ironleaf: plan
 
-Status: **agreed 2026-12-20**, milestones 1 to 7 built. This file is the source of truth for the design;
+Status: **agreed 2026-12-20**, milestones 1 to 10 built. This file is the source of truth for the design;
 update it when a decision changes.
 
 Ironleaf is a small web app for sharing secrets (text and files) that destroy themselves. It runs
 on a Raspberry Pi 4, reachable over the LAN and the tailnet only, and is signed in to with
-Pocket ID.
+Pocket ID. It also has a clipboard, for moving things between one's own devices (section 17).
 
 ## 1. Decisions
 
@@ -67,7 +67,7 @@ workers.
   downloads in progress stop at the next chunk.
 - **A replaced or removed way to unlock is gone from the disk too:** the WAL is emptied after each,
   so an old recovery code can't open an old copy of the key.
-- Resetting a vault destroys all of that user's secrets and audit logs, and forgets their Switchboard token
+- Resetting a vault destroys all of that user's secrets, audit logs and clipboard, and forgets their Switchboard token
   and choice of notifications.
 - Someone who signs in only to view a secret is never sent through vault setup. Setup starts when
   they first create a secret or save the settings that need it.
@@ -90,6 +90,7 @@ choice.
 | Link token, so the owner can copy the link again | Owner's DEK |
 | Password verifier (Argon2id) | Owner's DEK |
 | Audit events | Owner's DEK (server key while locked, see section 9) |
+| The clipboard's content keys, one per entry | Owner's DEK. The contents, names and types are sealed as a secret's are |
 | Switchboard token | Server key (see section 10) |
 
 - **The link is not a key.** Contents always need the DEK, so wrapping the CEK with the link and
@@ -108,7 +109,8 @@ Readable on disk without any key: who owns a secret, the times it was created, p
 and was destroyed, view counts and limits, who may view it, whether it has a password, the number
 and sizes of its files, and when audit events happened, which of them may be dropped (section 9) and
 which were recorded while the vault was locked. Events are padded, so their length doesn't tell what they
-are. Also who has a Switchboard token, and which notifications they want. The README carries this list.
+are. Also who has a Switchboard token, and which notifications they want. Of the clipboard: whose an entry is, whether it's a text or a file, its size, and when
+it was added and expires. The README carries this list.
 
 ## 6. Links and viewing
 
@@ -334,12 +336,13 @@ Budget: under 30 MB idle, 150 MB peak, `mem_limit` 256 MB.
 | `secrets` | Owner, state, token hash, sealed fields, access mode, view count and limit, times, size, reason for destruction |
 | `secret_viewers` | The chosen people for a secret |
 | `blobs` | One per text or file: random file name in `data/blobs/`, size, whether it is all there, sealed name and type |
+| `clips` | The clipboard: one text or file each, with its owner, sealed key, size and times (section 17) |
 | `events` | Secret, time, whether it may be dropped, which key sealed it, sealed details |
 | `notify_settings` | Sealed Switchboard token and switches |
 | `meta` | Schema version, server key check |
 
 - `secrets.state` is `draft`, `live`, `closing` (last view used) or `destroyed`.
-- `CHECK (expires_at <= published_at + 2592000)` enforces the 30 days.
+- `CHECK (expires_at <= published_at + 2592000)` enforces the 30 days, and one in `clips` its 7.
 - IDs use `AUTOINCREMENT`, so a new row never inherits an old one's log.
 - Every SQL statement has the 15-second limit from Ferrofluid's `sql_limit.rs`.
 
@@ -370,7 +373,7 @@ then.
   are never under 13 px, and text has a contrast of at least 4.5 in both themes.
 - A button that can't be used says why next to it, or isn't there, unless the empty field beside it already does.
 
-Screens: secrets list, create, secret details with its log, the viewer page, vault setup and
+Screens: secrets list, create, secret details with its log, the viewer page, the clipboard, vault setup and
 unlock, settings. The viewer page must work well on a phone, where most links will be opened.
 
 ## 14. Building it
@@ -395,6 +398,8 @@ unlock, settings. The viewer page must work well on a phone, where most links wi
    `IRONLEAF_ATTENTION_ORIGIN: https://devops.lan` in the stack, with the image that has it.
 9. **Photos: built 2026-12-30** (§7), only in the web app. Tried with Chrome's made-up camera, not yet on a
    real phone.
+10. **Clipboard: built 2026-12-30** (§17). Nothing changes on the Pi but the image. Not yet tried on a real phone.
+    Version 0.6.0.
 
 Tests that matter most, each shown to fail without the protection it tests:
 
@@ -413,6 +418,8 @@ Tests that matter most, each shown to fail without the protection it tests:
 - A grant opens only its own view's files, for 15 minutes, and a last view's files go when it ends.
 - Nothing is sent to Switchboard for what wasn't committed, and a Switchboard that hangs, fails or redirects
   delays nothing and gets the token at no other address. The marker test covers all that it is sent.
+- Nobody else can list, open, add to or delete what's on a user's clipboard, its expiry holds with the sweeper
+  stopped, and the sweeper never takes its files for leftovers.
 - The link survives a full sign-in through a mock provider, and files and photos arrive whole, in a real browser
   (`just e2e`, which needs Chrome and so isn't part of CI).
 
@@ -467,3 +474,34 @@ All on 2026-12-20:
 13. Wrong passwords are told from the 5th on, then at most hourly.
 14. Owners aren't notified of their own views.
 15. Notifications never say who viewed a secret.
+
+## 17. Clipboard
+
+Agreed 2026-12-30. A page, `/clipboard`, where a user puts texts and files to pick up on their other devices.
+
+- **There is no way to share it**, and none may be added, not even "make this a secret". It has its own table,
+  `clips`, instead of a flag on `secrets`: an entry has no token, so no code for links can reach it, and every query
+  names the owner.
+- **One entry is one text or one file.** There is no draft to publish: a text is there at once, and a file once all
+  of it has arrived. Several files at once become several entries.
+- **Each has a lifetime:** 1 hour, 1 day (the default) or 7 days, chosen for new entries and remembered by the browser.
+  The server takes 5 minutes to 7 days. It counts from when all of the entry is there, is checked on every access, and
+  can't be extended, which a trigger enforces.
+- **Sealed as secrets are** (section 5), with associated data of its own, so it works only while the vault is unlocked.
+  That is on the server, so one unlock is enough for all of a user's devices. Deleting works while it's locked.
+- Files stream through the same code as a secret's (`secrets/files.rs`), so locking, deleting or expiry cuts off a
+  transfer at the next chunk. They are only ever downloaded: there are no previews (invariant 6).
+- It counts towards the same 1 GB per user and free disk space as secrets. A text is at most 1 MiB, a file 100 MB, and
+  there are at most 200 entries.
+- **Nothing is kept of what is gone:** no log, no notifications, no 90 days. The row is deleted, and the WAL emptied.
+- An open page asks for changes every 4 seconds while it's visible.
+- What's pasted is saved at once, unless it goes into text that is being written. When a program copies text together
+  with a picture of it, as spreadsheets do, only the text is saved.
+
+| Request | Does |
+|---|---|
+| `GET /api/clips` | Lists entries, newest first, with files' names but no texts |
+| `POST /api/clips` | Adds `text`, or announces a `file` (name, type, size), with its `lifetime` |
+| `PUT`, `GET /api/clips/{id}/file` | Uploads it, once; downloads it |
+| `GET /api/clips/{id}/text` | The text |
+| `DELETE /api/clips/{id}`, `/api/clips` | Deletes one, or all with those on their way |

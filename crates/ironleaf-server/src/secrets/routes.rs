@@ -16,8 +16,10 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::audit::{Details as Event, Kind, MAX_EVENTS, Who};
-use super::files::{self, Meta};
-use super::{Draft, FileInfo, NewFile, list_files, open_cek, open_field, read_text};
+use super::files::{self, FileBody};
+use super::{
+    Draft, FileInfo, MAX_BODY, MAX_TEXT, NewFile, list_files, open_cek, open_field, read_text,
+};
 use crate::AppState;
 use crate::auth::{self, CurrentUser};
 use crate::config::MB;
@@ -27,9 +29,6 @@ use crate::db::secrets::{self as rows, Owned, Person, Published, Tightened};
 use crate::error::{AppError, AppResult};
 use crate::vault;
 
-const MAX_TEXT: usize = 1024 * 1024;
-/// JSON escapes can take six bytes for one of text.
-const MAX_BODY: usize = 7 * MAX_TEXT;
 const MAX_LABEL_CHARS: usize = 100;
 const MIN_PASSWORD_CHARS: usize = 8;
 const MAX_PASSWORD_BYTES: usize = 1024;
@@ -38,8 +37,6 @@ const MAX_LIFETIME: i64 = 30 * 24 * 3600;
 const MAX_VIEWS: i64 = 1000;
 const MAX_VIEWERS: usize = 100;
 const MAX_FILES: usize = 20;
-const MAX_NAME_BYTES: usize = 255;
-const MAX_TYPE_BYTES: usize = 127;
 
 #[derive(Deserialize)]
 struct CreateBody {
@@ -57,14 +54,6 @@ struct CreateBody {
     viewers: Vec<i64>,
     password: Option<String>,
     view_limit: Option<i64>,
-}
-
-#[derive(Deserialize)]
-struct FileBody {
-    name: String,
-    #[serde(rename = "type", default)]
-    kind: String,
-    size: u64,
 }
 
 fn bad<T>(message: impl Into<String>) -> AppResult<T> {
@@ -96,16 +85,10 @@ fn check(uid: i64, b: CreateBody, max_size: u64) -> AppResult<Draft> {
     }
     let mut files = Vec::with_capacity(b.files.len());
     for f in b.files {
-        let name = files::clean_name(&f.name);
-        if name.len() > MAX_NAME_BYTES {
-            return bad("One of the files has too long a name.");
-        }
-        // Only for show, so anything odd is left out rather than refused.
-        let fine = f.kind.len() <= MAX_TYPE_BYTES && f.kind.bytes().all(|b| b.is_ascii_graphic());
-        let kind = if fine { f.kind } else { String::new() };
+        let size = f.size;
         files.push(NewFile {
-            meta: Meta { name, kind },
-            size: f.size,
+            meta: f.meta()?,
+            size,
         });
     }
     if let Some(p) = &password {
@@ -322,7 +305,7 @@ async fn details_of(st: &AppState, uid: i64, id: i64) -> AppResult<Json<Details>
         None => None,
     };
     let contents = match &s.cek {
-        Some(cek) => list_files(st, &*open_cek(&key, id, cek)?, id).await?,
+        Some(cek) => list_files(st, &*open_cek(&key, &secret_aad(id, "cek"), cek)?, id).await?,
         None => Vec::new(),
     };
     Ok(Json(Details {
@@ -407,7 +390,7 @@ async fn open(
         .await?
         .ok_or(AppError::NotFound)?;
     let cek = s.cek.ok_or(AppError::NotFound)?;
-    let text = read_text(&st, &*open_cek(&key, id, &cek)?, id).await?;
+    let text = read_text(&st, &*open_cek(&key, &secret_aad(id, "cek"), &cek)?, id).await?;
     // It may have been locked while this was reading.
     vault::require(&st, uid).await?;
     let kind = Kind::OwnerOpened { file: None };

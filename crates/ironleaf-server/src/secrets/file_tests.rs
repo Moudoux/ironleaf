@@ -69,7 +69,7 @@ pub(super) fn slow_upload(
 }
 
 /// Waits until the blobs have at least `len` bytes together.
-pub(super) async fn until_stored(h: &Harness, len: u64) {
+pub(crate) async fn until_stored(h: &Harness, len: u64) {
     for _ in 0..200 {
         let dir = std::fs::read_dir(h.state.cfg.data_dir.join("blobs")).unwrap();
         let sizes = dir.filter_map(|e| Some(e.ok()?.metadata().ok()?.len()));

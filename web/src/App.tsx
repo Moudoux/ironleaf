@@ -1,4 +1,4 @@
-import { LogOut, Settings as SettingsIcon } from "lucide-react";
+import { ClipboardList, LogOut, Settings as SettingsIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { Link, Redirect, Route, Switch, useLocation } from "wouter";
 
@@ -10,6 +10,7 @@ import { isUnauthorized } from "@/lib/api";
 import { EMPTY_DRAFT } from "@/lib/draft";
 import { useMe, useSignOut } from "@/lib/queries";
 import type { Me } from "@/lib/types";
+import { Clipboard } from "@/routes/Clipboard";
 import { Create } from "@/routes/Create";
 import { Home } from "@/routes/Home";
 import { Login } from "@/routes/Login";
@@ -34,6 +35,9 @@ function Main({ location }: { location: string }) {
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const signedOut = isUnauthorized(me.error);
   if (signedOut && draft !== EMPTY_DRAFT) setDraft(EMPTY_DRAFT);
+  // The same for the clipboard's text.
+  const [clip, setClip] = useState("");
+  if (signedOut && clip !== "") setClip("");
   if (code !== null) return <SaveRecoveryCode code={code} onDone={() => setCode(null)} />;
 
   if (signedOut) return <Login />;
@@ -54,6 +58,9 @@ function Main({ location }: { location: string }) {
             </Route>
             <Route path="/new">
               {vault === "setup" ? <Redirect to="/setup" replace /> : <Create draft={draft} onChange={setDraft} />}
+            </Route>
+            <Route path="/clipboard">
+              {vault === "setup" ? <Redirect to="/setup" replace /> : <Clipboard draft={clip} onDraft={setClip} />}
             </Route>
             <Route path="/secrets/:id">
               {/* More digits than a number holds exactly aren't an ID either. */}
@@ -89,6 +96,11 @@ function Page({ me, children }: { me: Me; children: ReactNode }) {
         <span className="text-muted-foreground min-w-0 flex-1 truncate px-3 text-right text-[13px]">
           {me.name ?? me.email}
         </span>
+        <Button asChild variant="ghost" size="icon-sm">
+          <Link href="/clipboard" aria-label="Clipboard" title="Clipboard">
+            <ClipboardList />
+          </Link>
+        </Button>
         <Button asChild variant="ghost" size="icon-sm">
           <Link href="/settings" aria-label="Settings" title="Settings">
             <SettingsIcon />

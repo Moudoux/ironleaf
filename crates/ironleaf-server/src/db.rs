@@ -1,7 +1,9 @@
 //! SQLite: connection setup, migrations, the server key check, and the queries
 //! for users, sessions and vaults. Those for secrets are in [`secrets`], and for
-//! their log in [`events`]. Notification settings are in [`notify`].
+//! their log in [`events`]. The clipboard's are in [`clips`], and notification
+//! settings in [`notify`].
 
+pub mod clips;
 pub mod events;
 pub mod notify;
 pub mod secrets;
@@ -25,6 +27,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (3, include_str!("../migrations/0003_secrets.sql")),
     (4, include_str!("../migrations/0004_events.sql")),
     (5, include_str!("../migrations/0005_notify_settings.sql")),
+    (6, include_str!("../migrations/0006_clips.sql")),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -530,7 +533,8 @@ pub async fn remove_unlocker(db: &SqlitePool, user_id: i64, what: Removing<'_>) 
 /// the blobs that went with it, for the caller to delete.
 pub async fn reset_vault(db: &SqlitePool, user_id: i64) -> Sql<Vec<String>> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-    let files = secrets::delete_all(&mut tx, user_id).await?;
+    let mut files = secrets::delete_all(&mut tx, user_id).await?;
+    files.extend(clips::delete_all(&mut tx, user_id).await?);
     for sql in [
         "DELETE FROM unlockers WHERE user_id = ?",
         "DELETE FROM passkeys WHERE user_id = ?",

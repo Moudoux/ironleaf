@@ -1,17 +1,17 @@
 import { Camera as CameraIcon, Dices, Link2, Paperclip, X } from "lucide-react";
-import { type FormEvent, type ReactNode, useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 import { useLocation } from "wouter";
 
 import { Camera } from "@/components/Camera";
 import { Back, ErrorNote } from "@/components/Frame";
-import { DriftingLeaves } from "@/components/Leaf";
-import { CopyButton, FileList, LifetimePicker } from "@/components/SecretParts";
+import { CopyButton, FileList, LifetimePicker, Progress } from "@/components/SecretParts";
 import { Button } from "@/components/ui/button";
 import { Checkbox, RadioList } from "@/components/ui/choice";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { HAS_CAMERA, cameraFirst } from "@/lib/camera";
+import { HAS_CAMERA, cameraFirst, photoName } from "@/lib/camera";
 import { type Draft, EMPTY_DRAFT } from "@/lib/draft";
+import { useFileDrop, useKeepOpen } from "@/lib/files";
 import { lifetimeSeconds } from "@/lib/lifetime";
 import { personName, useCreateSecret, useLimits, usePeople } from "@/lib/secrets";
 import type { Access } from "@/lib/types";
@@ -105,14 +105,7 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
     create.mutate({ secret, files: d.files });
   };
 
-  // Closing the tab would cancel it without a word.
-  const uploading = create.sent !== null;
-  useEffect(() => {
-    if (!uploading) return;
-    const ask = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", ask);
-    return () => window.removeEventListener("beforeunload", ask);
-  }, [uploading]);
+  useKeepOpen(create.sent !== null);
 
   return (
     <form className="space-y-8" onSubmit={submit}>
@@ -291,14 +284,6 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
   );
 }
 
-/** "photo-2.jpg", the first that is free. Not named after the time, which a viewer would see. */
-function photoName(files: File[]): string {
-  const taken = new Set(files.map((f) => f.name));
-  let n = 1;
-  while (taken.has(`photo-${n}.jpg`)) n++;
-  return `photo-${n}.jpg`;
-}
-
 /** Files can also be dropped anywhere on the page, and photos taken on a phone. */
 function FilePicker({
   files,
@@ -313,46 +298,15 @@ function FilePicker({
 }) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
-  const [over, setOver] = useState(false);
   const [folder, setFolder] = useState(false);
   const [camera, setCamera] = useState(() => HAS_CAMERA && cameraFirst());
   const add = (more: File[]) => more.length > 0 && onChange([...files, ...more]);
 
-  const dropped = useEffectEvent((data: DataTransfer) => {
+  const over = useFileDrop(({ files, folder }) => {
     if (disabled) return;
-    // A folder comes as a file that can't be read.
-    const items = [...data.items].filter((i) => i.kind === "file");
-    const real = items.filter((i) => !i.webkitGetAsEntry()?.isDirectory);
-    setFolder(real.length < items.length);
-    add(real.map((i) => i.getAsFile()).filter((f) => f !== null));
+    setFolder(folder);
+    add(files);
   });
-  // On the whole window: a file dropped beside the target would replace the page, and lose what
-  // was typed.
-  useEffect(() => {
-    const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes("Files") ?? false;
-    const onOver = (e: DragEvent) => {
-      if (!hasFiles(e)) return;
-      e.preventDefault();
-      setOver(true);
-    };
-    const onLeave = (e: DragEvent) => {
-      if (e.relatedTarget === null) setOver(false);
-    };
-    const onDrop = (e: DragEvent) => {
-      setOver(false);
-      if (!hasFiles(e)) return;
-      e.preventDefault();
-      dropped(e.dataTransfer!);
-    };
-    window.addEventListener("dragover", onOver);
-    window.addEventListener("dragleave", onLeave);
-    window.addEventListener("drop", onDrop);
-    return () => {
-      window.removeEventListener("dragover", onOver);
-      window.removeEventListener("dragleave", onLeave);
-      window.removeEventListener("drop", onDrop);
-    };
-  }, []);
 
   return (
     <div role="group" aria-labelledby={id} className="space-y-1.5">
@@ -429,35 +383,6 @@ function FilePicker({
           {error}
         </p>
       )}
-    </div>
-  );
-}
-
-function Progress({ sent, total, onCancel }: { sent: number; total: number; onCancel: () => void }) {
-  const id = useId();
-  const percent = total === 0 ? 100 : Math.floor((sent / total) * 100);
-  return (
-    <div className="bg-card space-y-2.5 rounded-xl border p-4">
-      <DriftingLeaves late />
-      <div className="flex items-center gap-3 text-sm">
-        <span id={id} className="min-w-0 flex-1 tabular-nums">
-          {sent < total ? `Sent ${fileSize(sent)} of ${fileSize(total)}` : "Saving…"}
-        </span>
-        <Button variant="outline" size="sm" onClick={onCancel}>
-          Cancel
-        </Button>
-      </div>
-      <div
-        role="progressbar"
-        aria-labelledby={id}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={percent}
-        className="bg-muted h-1.5 overflow-hidden rounded-full"
-      >
-        <div className="bg-brand h-full rounded-full transition-[width] duration-200" style={{ width: `${percent}%` }} />
-      </div>
-      <p className="text-muted-foreground text-[13px]">Keep this page open until it's done.</p>
     </div>
   );
 }

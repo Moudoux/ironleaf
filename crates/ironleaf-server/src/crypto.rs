@@ -534,6 +534,11 @@ pub fn blob_aad(secret_id: i64, blob_id: i64) -> Vec<u8> {
     format!("ironleaf/v1/blob/{secret_id}/{blob_id}").into_bytes()
 }
 
+/// Additional data for what a clip has sealed: its `cek`, `meta` or `contents`.
+pub fn clip_aad(clip_id: i64, field: &str) -> Vec<u8> {
+    format!("ironleaf/v1/clip/{clip_id}/{field}").into_bytes()
+}
+
 #[cfg(test)]
 impl MasterKey {
     pub fn for_tests(byte: u8) -> Self {

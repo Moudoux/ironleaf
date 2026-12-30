@@ -36,12 +36,13 @@ check:
     cargo test --locked
     cd web && pnpm install --frozen-lockfile && pnpm lint && pnpm build
 
-# A link through a full sign-in, and files and photos there and back, in a real browser (needs Chrome)
+# A link through a full sign-in, files and photos there and back, and the clipboard, in a real browser (needs Chrome)
 e2e: web-build
     cargo build --locked
     scripts/e2e/run.sh scripts/e2e/link-sign-in.mjs
     scripts/e2e/run.sh scripts/e2e/files.mjs
     scripts/e2e/run.sh scripts/e2e/camera.mjs
+    scripts/e2e/run.sh scripts/e2e/clipboard.mjs
 
 # Rust dependencies against the RustSec advisories
 audit:

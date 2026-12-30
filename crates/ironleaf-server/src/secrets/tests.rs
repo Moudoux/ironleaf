@@ -69,12 +69,12 @@ pub(super) async fn details(h: &Harness, cookie: &str, id: i64) -> Value {
     b
 }
 
-pub(super) async fn sql(h: &Harness, sql: &str) -> Result<(), sqlx::Error> {
+pub(crate) async fn sql(h: &Harness, sql: &str) -> Result<(), sqlx::Error> {
     let sql = sqlx::AssertSqlSafe(sql.to_owned());
     sqlx::raw_sql(sql).execute(&h.state.db).await.map(|_| ())
 }
 
-pub(super) async fn count(h: &Harness, sql: &str) -> i64 {
+pub(crate) async fn count(h: &Harness, sql: &str) -> i64 {
     let sql = sqlx::AssertSqlSafe(sql.to_owned());
     sqlx::query_scalar(sql)
         .fetch_one(&h.state.db)
@@ -93,7 +93,7 @@ pub(super) async fn age(h: &Harness, secs: i64) {
     sql(h, &shift).await.unwrap();
 }
 
-pub(super) fn blob_files(h: &Harness) -> usize {
+pub(crate) fn blob_files(h: &Harness) -> usize {
     let dir = h.state.cfg.data_dir.join("blobs");
     std::fs::read_dir(dir).unwrap().count()
 }
@@ -763,13 +763,13 @@ fn capture_log() -> Log {
     log
 }
 
-pub(super) fn has(haystack: &[u8], needle: &[u8]) -> bool {
+pub(crate) fn has(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 /// Every file under `data/`, names included, and whatever else this process
 /// holds open that has no name: deleted temporary files and memory files.
-pub(super) fn everything_stored(h: &Harness) -> Vec<u8> {
+pub(crate) fn everything_stored(h: &Harness) -> Vec<u8> {
     let mut out = Vec::new();
     let mut dirs = vec![h.state.cfg.data_dir.clone()];
     while let Some(dir) = dirs.pop() {
@@ -835,6 +835,22 @@ async fn no_plaintext_is_ever_stored_or_logged() {
     assert!(got == contents.as_bytes(), "and so did the file's");
     assert_eq!(details(&h, &me, id).await["label"], "MARKER-label");
     call(&h, "POST", &format!("/api/secrets/{id}/open"), &me).await;
+
+    // The same on the clipboard.
+    let clip = json!({ "text": text, "lifetime": DAY });
+    let (_, b) = post_json(&h, "/api/clips", &me, clip).await;
+    let (_, b) = call(&h, "GET", &format!("/api/clips/{}/text", b["id"]), &me).await;
+    assert!(b["text"] == text, "a clip's marker went through");
+    let file = json!({ "name": "MARKER-clip", "type": "a/MARKER", "size": contents.len() });
+    let clip = json!({ "file": file, "lifetime": DAY });
+    let (_, b) = post_json(&h, "/api/clips", &me, clip).await;
+    let clip = format!("/api/clips/{}/file", b["id"]);
+    let headers = [("cookie", me.as_str()), (CSRF_HEADER, "1")];
+    let body = Body::from(contents.clone());
+    let (s, ..) = send(&h, "PUT", &clip, &headers, body).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, _, got) = send(&h, "GET", &clip, &headers, Body::empty()).await;
+    assert!(got == contents.as_bytes(), "and so did its file's");
 
     // A visitor, with the vault open and locked. Their name is in `users` anyway,
     // until they change it: then only the log has the old one.

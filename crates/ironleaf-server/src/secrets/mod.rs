@@ -5,15 +5,15 @@ pub mod audit;
 #[cfg(test)]
 mod audit_tests;
 #[cfg(test)]
-mod file_tests;
-mod files;
+pub mod file_tests;
+pub mod files;
 pub mod grants;
 pub mod links;
 #[cfg(test)]
 mod notify_tests;
 pub mod routes;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -21,13 +21,15 @@ use std::time::Duration;
 
 use files::Meta;
 use serde::Serialize;
+use sqlx::sqlite::SqliteConnection;
 use zeroize::Zeroizing;
 
 use crate::AppState;
 use crate::auth;
 use crate::crypto::{
-    self, ArgonQueue, KdfParams, Plaintext, UserKey, blob_aad, blob_key, secret_aad,
+    self, ArgonQueue, KdfParams, Plaintext, UserKey, blob_aad, blob_key, meta_aad, secret_aad,
 };
+use crate::db::clips;
 use crate::db::secrets::{self as rows, NewSecret, SealedFields};
 use crate::error::{AppError, AppResult};
 use crate::notify::Event;
@@ -36,6 +38,10 @@ use crate::vault;
 
 /// Not destroyed yet, per user, drafts included.
 const MAX_LIVE: i64 = 200;
+/// Of one secret or clip, in bytes.
+pub const MAX_TEXT: usize = 1024 * 1024;
+/// JSON escapes can take six bytes for one of text.
+pub const MAX_BODY: usize = 7 * MAX_TEXT;
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 const SALT_LEN: usize = 16;
 
@@ -120,6 +126,36 @@ struct Draft {
     lifetime: i64,
 }
 
+/// Refuses what the owner or the disk has no room for. Both limits count what has
+/// been reserved, in the transaction that reserves it, so requests sent at once
+/// can't pass them together.
+pub async fn check_room(
+    st: &AppState,
+    tx: &mut SqliteConnection,
+    owner_id: i64,
+    size: u64,
+) -> AppResult<()> {
+    if rows::stored(&mut *tx, owner_id).await? as u64 + size > st.cfg.max_user {
+        return Err(AppError::BadRequest(
+            "That's more than you have room for. Destroy a secret with files or clear your \
+             clipboard first."
+                .into(),
+        ));
+    }
+    // What is still to come is read before the free space: a file finished in
+    // between counts twice rather than not at all.
+    let awaited = rows::awaited(tx).await? as u64;
+    let free = st.blobs.free();
+    let free = free.map_err(|e| AppError::Internal(format!("free disk space: {e}")))?;
+    if free < st.cfg.min_free.saturating_add(awaited).saturating_add(size) {
+        tracing::warn!(free, "refused an upload: the disk is too full");
+        return Err(AppError::DiskFull(
+            "The server's disk is too full for that right now.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Seals a new secret as a draft, with its text on disk and room for its files.
 /// Returns its ID.
 async fn create(st: &AppState, owner_id: i64, d: Draft) -> AppResult<i64> {
@@ -144,24 +180,7 @@ async fn create(st: &AppState, owner_id: i64, d: Draft) -> AppResult<i64> {
             "You have {MAX_LIVE} secrets, the most allowed. Destroy one first."
         )));
     }
-    // Both limits count what drafts have reserved, in the transaction that
-    // reserves it, so requests sent at once can't pass them together.
-    if rows::stored(&mut *tx, owner_id).await? as u64 + size > st.cfg.max_user {
-        return Err(AppError::BadRequest(
-            "That's more than you have room for. Destroy a secret with files first.".into(),
-        ));
-    }
-    // What is still to come is read before the free space: a file finished in
-    // between counts twice rather than not at all.
-    let awaited = rows::awaited(&mut tx).await? as u64;
-    let free = st.blobs.free();
-    let free = free.map_err(|e| AppError::Internal(format!("free disk space: {e}")))?;
-    if free < st.cfg.min_free.saturating_add(awaited).saturating_add(size) {
-        tracing::warn!(free, "refused a secret: the disk is too full");
-        return Err(AppError::DiskFull(
-            "The server's disk is too full for that right now.".into(),
-        ));
-    }
+    check_room(st, &mut tx, owner_id, size).await?;
     let new = NewSecret {
         owner_id,
         access: d.access,
@@ -194,7 +213,7 @@ async fn create(st: &AppState, owner_id: i64, d: Draft) -> AppResult<i64> {
     for f in d.files {
         let name = auth::random_token()?;
         let blob_id = rows::insert_file_blob(&mut tx, id, &name, f.size as i64).await?;
-        let meta = files::seal_meta(&cek, id, blob_id, &f.meta)?;
+        let meta = files::seal_meta(&cek, blob_id, &meta_aad(id, blob_id), &f.meta)?;
         rows::set_meta(&mut tx, blob_id, &meta).await?;
     }
     tx.commit().await?;
@@ -226,15 +245,15 @@ fn open_field_bytes(key: &UserKey, id: i64, field: &str, sealed: &[u8]) -> AppRe
     )?)
 }
 
-fn text(plain: &[u8]) -> AppResult<Zeroizing<String>> {
+pub fn text(plain: &[u8]) -> AppResult<Zeroizing<String>> {
     std::str::from_utf8(plain)
         .map(|s| Zeroizing::new(s.to_owned()))
         .map_err(|_| AppError::Internal("sealed text isn't UTF-8".into()))
 }
 
-/// Opens a secret's content key.
-fn open_cek(key: &UserKey, id: i64, sealed: &[u8]) -> AppResult<Zeroizing<[u8; 32]>> {
-    let plain = open_field_bytes(key, id, "cek", sealed)?;
+/// Opens the content key of a secret or clip, whichever `aad` names.
+pub fn open_cek(key: &UserKey, aad: &[u8], sealed: &[u8]) -> AppResult<Zeroizing<[u8; 32]>> {
+    let plain = crypto::open_with(key.dek(), aad, sealed)?;
     let mut cek = Zeroizing::new([0u8; 32]);
     if plain.len() != cek.len() {
         return Err(AppError::Internal("bad stored content key".into()));
@@ -271,7 +290,7 @@ async fn list_files(st: &AppState, cek: &[u8; 32], id: i64) -> AppResult<Vec<Fil
     let mut out = Vec::new();
     for f in rows::files(&st.db, id).await? {
         out.push(FileInfo {
-            meta: files::open_meta(cek, id, &f)?,
+            meta: files::open_meta(cek, f.blob_id, &meta_aad(id, f.blob_id), &f.meta)?,
             size: f.size,
         });
     }
@@ -296,6 +315,10 @@ pub async fn sweep(st: &AppState, draft_ttl: i64) -> AppResult<()> {
     }
     st.grants.sweep();
     audit::reseal_leftovers(st).await?;
+    let cleared = clips::sweep(&st.db, draft_ttl).await?;
+    if cleared > 0 {
+        tracing::info!(cleared, "swept up clips");
+    }
     // Files are listed before rows: a new blob's row is there before its file.
     let files = st.blobs.list().await?;
     if files.is_empty() {

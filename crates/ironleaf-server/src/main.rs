@@ -4,6 +4,7 @@
 mod attention;
 mod auth;
 mod blobs;
+mod clips;
 mod config;
 mod crypto;
 mod db;

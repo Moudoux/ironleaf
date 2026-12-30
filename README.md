@@ -5,7 +5,8 @@ Share secrets that destroy themselves. Self-hosted, for a home server.
 You can share text and files: by link, with people who have an account or with chosen ones,
 for 5 minutes to 30 days, with a password and a view limit if you like. On a phone you can take photos right in
 the page, which don't end up in its gallery. Each secret has a log of who opened and
-viewed it, which only its owner can read. [Switchboard](https://github.com/Moudoux/switchboard) can notify you of
+viewed it, which only its owner can read. There is also a clipboard, for moving text and files between your own
+devices: nobody else can see it, and what's on it is deleted after an hour, a day or a week. [Switchboard](https://github.com/Moudoux/switchboard) can notify you of
 what happens to your secrets. The design and the order it is built in are in [docs/PLAN.md](docs/PLAN.md).
 
 ## What it protects, and what it doesn't
@@ -24,7 +25,8 @@ unlocked**: after every restart or update, each owner has to unlock again.
 
 Readable on the disk without any key: who owns a secret, when it was created, published, expires and was destroyed,
 how often it was viewed and may be, who may view it, whether it has a password, and the
-number and sizes of its files. Of its log: when something happened, whether that may be dropped from a full log, and,
+number and sizes of its files. Of your clipboard: how many texts and files are on it, their sizes, and when each was
+added and expires. Of a secret's log: when something happened, whether that may be dropped from a full log, and,
 until the next unlock, whether the vault was locked then. Also the names and
 emails of everyone who has signed in, which every user can see when choosing who may view a secret.
 
