@@ -32,7 +32,7 @@ IRONLEAF_DEV=1 IRONLEAF_LISTEN=127.0.0.1:8099 IRONLEAF_PUBLIC_URL=$APP_URL IRONL
   IRONLEAF_OIDC_CLIENT_ID=ironleaf IRONLEAF_MAX_SECRET_MB=40 IRONLEAF_MIN_FREE_GB=0 "$server" serve >"$dir/server.log" 2>&1 &
 pids+=($!)
 google-chrome-stable --headless=new --remote-debugging-port=$CHROME_PORT --user-data-dir="$dir/chrome" \
-  --no-first-run --disable-gpu about:blank >"$dir/chrome.log" 2>&1 &
+  --no-first-run --disable-gpu --use-fake-device-for-media-stream about:blank >"$dir/chrome.log" 2>&1 &
 pids+=($!)
 for url in "$APP_URL/healthz" "http://127.0.0.1:$CHROME_PORT/json/version"; do
   curl -fsS --retry 40 --retry-delay 0 --retry-max-time 20 --retry-all-errors -o /dev/null "$url" 2>/dev/null ||

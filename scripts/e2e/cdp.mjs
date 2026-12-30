@@ -140,6 +140,14 @@ export async function openPage({ width = 1280, height = 900, dark = false } = {}
       for (const t of ["keyDown", "keyUp"])
         await send("Input.dispatchKeyEvent", { type: t, key, code: key, windowsVirtualKeyCode: code });
     },
+    /** Lets the page use the camera, or not. Chrome's is a made-up one (run.sh). */
+    allowCamera: (allow) =>
+      call("Browser.setPermission", {
+        permission: { name: "camera" },
+        setting: allow ? "granted" : "denied",
+        origin: APP,
+        browserContextId,
+      }),
     /** Picks files for an `<input type=file>`, by selector and absolute paths. */
     pick: async (selector, files) => {
       const { root } = await send("DOM.getDocument");

@@ -3,7 +3,8 @@
 Share secrets that destroy themselves. Self-hosted, for a home server.
 
 You can share text and files: by link, with people who have an account or with chosen ones,
-for 5 minutes to 30 days, with a password and a view limit if you like. Each secret has a log of who opened and
+for 5 minutes to 30 days, with a password and a view limit if you like. On a phone you can take photos right in
+the page, which don't end up in its gallery. Each secret has a log of who opened and
 viewed it, which only its owner can read. [Switchboard](https://github.com/Moudoux/switchboard) can notify you of
 what happens to your secrets. The design and the order it is built in are in [docs/PLAN.md](docs/PLAN.md).
 
@@ -79,7 +80,7 @@ Needs Rust, pnpm, `just` and `watchexec`.
 
 - `just dev` runs the server and the web app with live reload. Open `http://localhost:5173`.
 - `just check` runs what CI runs.
-- `just e2e` tests signing in through a link, and sending files, in a real browser. Needs Chrome.
+- `just e2e` tests signing in through a link, and sending files and photos, in a real browser. Needs Chrome.
 - `just audit` checks dependencies for known problems.
 
 ## Licence

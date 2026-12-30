@@ -23,7 +23,7 @@ changing anything, and update it when a decision changes. Its §14 says what is 
 ## Commands
 
 - `just check`: what CI runs (fmt, clippy with `-D warnings`, tests, lint, UI build).
-- `just e2e`: the link through a full sign-in, and files there and back, in Chrome. Not in CI, so run it
+- `just e2e`: the link through a full sign-in, and files and photos there and back, in Chrome. Not in CI, so run it
   after changing `/s`, sign-in, files or `lib/link.ts`.
 - `just audit`: `cargo audit -D warnings`. It must stay clean.
 - `just dev`: server on :8080 and Vite on :5173. Open `http://localhost:5173`, not 127.0.0.1.

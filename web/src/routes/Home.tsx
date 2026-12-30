@@ -1,10 +1,11 @@
-import { ChevronRight, KeyRound, Plus } from "lucide-react";
+import { Camera, ChevronRight, KeyRound, Plus } from "lucide-react";
 import { Link } from "wouter";
 
 import { ErrorNote, Loading } from "@/components/Frame";
 import { Leaf, SecretLeaf } from "@/components/Leaf";
 import { Section } from "@/components/Section";
 import { Button } from "@/components/ui/button";
+import { CAMERA_FIRST, HAS_CAMERA } from "@/lib/camera";
 import { endText, isLive, timeLeft, useNow, useSecrets, viewsText } from "@/lib/secrets";
 import type { Secret, VaultState } from "@/lib/types";
 import { cn, count } from "@/lib/utils";
@@ -33,6 +34,18 @@ function Empty({ title, action, children }: { title: string; action: React.React
   );
 }
 
+/** Straight to the camera, on a touch screen. */
+function PhotoButton() {
+  if (!HAS_CAMERA) return null;
+  return (
+    <Button asChild variant="outline" size="icon-sm" className="hidden pointer-coarse:inline-flex">
+      <Link href="/new" state={CAMERA_FIRST} aria-label="Take a photo" title="Take a photo">
+        <Camera />
+      </Link>
+    </Button>
+  );
+}
+
 function Secrets() {
   const secrets = useSecrets();
   const now = useNow();
@@ -51,11 +64,14 @@ function Secrets() {
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-3">
           <h1 className="text-xl font-semibold tracking-tight">Your secrets</h1>
-          <Button asChild>
-            <Link href="/new">
-              <Plus /> New secret
-            </Link>
-          </Button>
+          <div className="flex items-center gap-2">
+            <PhotoButton />
+            <Button asChild>
+              <Link href="/new">
+                <Plus /> New secret
+              </Link>
+            </Button>
+          </div>
         </div>
         {live.length > 0 ? (
           <>

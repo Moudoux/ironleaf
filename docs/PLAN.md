@@ -176,6 +176,18 @@ minutes), who can view, password, view limit (1 to 1000, or none).
    cancelled, sends nothing for a minute, or the vault is locked or reset meanwhile.
 3. `POST /api/secrets/{id}/publish` starts the lifetime and returns the link.
 
+**Photos** (agreed 2026-12-30): on a touch screen the list and the form have a button that opens the camera
+in the page. Each photo becomes one of the secret's files, and the server sees no difference.
+
+- The page reads the camera itself (`getUserMedia`). `<input capture>` would hand over to the phone's camera app,
+  which writes the photo to a file: Chrome on Android makes one for it (`SelectFileDialog.getFileForImageCapture`)
+  and deletes it only later, and a camera app may keep its own copy.
+- A photo is only in the page's memory until it's sent, and gone if the page is closed. The browser may move that
+  memory to its own private storage when the phone runs short (Chrome does, `blob_memory_controller.cc`), but never
+  to the gallery or the phone's files.
+- It is drawn anew as a JPEG, so it has no Exif: no place, time or phone model. Its name is only a number.
+- The camera is off whenever its screen is closed or the page is hidden.
+
 Drafts that aren't published within an hour are deleted, as are all drafts at startup.
 
 | Limit | Value |
@@ -381,6 +393,8 @@ unlock, settings. The viewer page must work well on a phone, where most links wi
 8. **Attention for devops.lan: built 2026-12-20.** `GET /api/attention` (§11). Not yet tried against the
    real Pocket ID. Hand-off: `IRONLEAF_ATTENTION_AUDIENCE: https://devops.lan/attention` and
    `IRONLEAF_ATTENTION_ORIGIN: https://devops.lan` in the stack, with the image that has it.
+9. **Photos: built 2026-12-30** (§7), only in the web app. Tried with Chrome's made-up camera, not yet on a
+   real phone.
 
 Tests that matter most, each shown to fail without the protection it tests:
 
@@ -399,7 +413,7 @@ Tests that matter most, each shown to fail without the protection it tests:
 - A grant opens only its own view's files, for 15 minutes, and a last view's files go when it ends.
 - Nothing is sent to Switchboard for what wasn't committed, and a Switchboard that hangs, fails or redirects
   delays nothing and gets the token at no other address. The marker test covers all that it is sent.
-- The link survives a full sign-in through a mock provider, and files arrive whole, in a real browser
+- The link survives a full sign-in through a mock provider, and files and photos arrive whole, in a real browser
   (`just e2e`, which needs Chrome and so isn't part of CI).
 
 ### Hand-off for system-config

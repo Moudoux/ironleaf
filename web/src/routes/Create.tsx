@@ -1,7 +1,8 @@
-import { Dices, Link2, Paperclip, X } from "lucide-react";
+import { Camera as CameraIcon, Dices, Link2, Paperclip, X } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { useLocation } from "wouter";
 
+import { Camera } from "@/components/Camera";
 import { Back, ErrorNote } from "@/components/Frame";
 import { DriftingLeaves } from "@/components/Leaf";
 import { CopyButton, FileList, LifetimePicker } from "@/components/SecretParts";
@@ -9,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox, RadioList } from "@/components/ui/choice";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { HAS_CAMERA, cameraFirst } from "@/lib/camera";
 import { type Draft, EMPTY_DRAFT } from "@/lib/draft";
 import { lifetimeSeconds } from "@/lib/lifetime";
 import { personName, useCreateSecret, useLimits, usePeople } from "@/lib/secrets";
@@ -79,7 +81,7 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
 
   // What is wrong with a field is said there. This is for what hasn't been filled in yet.
   const missing = !something
-    ? "Write some text or add a file first."
+    ? "Write some text, or add a file or photo first."
     : nobody
       ? "Choose at least one person who can view it."
       : shortPassword
@@ -140,7 +142,8 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
               onChange={(e) => set({ text: e.target.value })}
               aria-invalid={tooLong || undefined}
               aria-describedby={tooLong ? `${id}-long` : undefined}
-              autoFocus
+              // The camera is in front of it, and the keyboard would be too.
+              autoFocus={!cameraFirst()}
             />
             {tooLong && (
               <p id={`${id}-long`} className="text-destructive text-[13px]">
@@ -288,7 +291,15 @@ export function Create({ draft: d, onChange }: { draft: Draft; onChange: (d: Dra
   );
 }
 
-/** Files can also be dropped anywhere on the page. */
+/** "photo-2.jpg", the first that is free. Not named after the time, which a viewer would see. */
+function photoName(files: File[]): string {
+  const taken = new Set(files.map((f) => f.name));
+  let n = 1;
+  while (taken.has(`photo-${n}.jpg`)) n++;
+  return `photo-${n}.jpg`;
+}
+
+/** Files can also be dropped anywhere on the page, and photos taken on a phone. */
 function FilePicker({
   files,
   error,
@@ -304,6 +315,7 @@ function FilePicker({
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   const [folder, setFolder] = useState(false);
+  const [camera, setCamera] = useState(() => HAS_CAMERA && cameraFirst());
   const add = (more: File[]) => more.length > 0 && onChange([...files, ...more]);
 
   const dropped = useEffectEvent((data: DataTransfer) => {
@@ -385,8 +397,28 @@ function FilePicker({
         <Button variant="outline" size="sm" onClick={() => input.current?.click()}>
           <Paperclip /> Add files
         </Button>
+        {HAS_CAMERA && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="hidden pointer-coarse:inline-flex"
+            onClick={() => setCamera(true)}
+          >
+            <CameraIcon /> Take a photo
+          </Button>
+        )}
         <span className="text-muted-foreground text-[13px] pointer-coarse:hidden">Or drop them here.</span>
       </div>
+      {camera && (
+        <Camera
+          onPhoto={(photo) => add([new File([photo], photoName(files), { type: photo.type })])}
+          onClose={() => {
+            setCamera(false);
+            // Or a reload would open it again.
+            if (cameraFirst()) history.replaceState(null, "");
+          }}
+        />
+      )}
       {folder && (
         <p role="alert" className="text-destructive text-[13px]">
           Folders can't be shared. Put them in an archive first, such as a .zip file.
