@@ -6,7 +6,7 @@ import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Back, ErrorNote, Loading } from "@/components/Frame";
 import { SecretLeaf } from "@/components/Leaf";
 import { SecretLog } from "@/components/SecretLog";
-import { CopyButton, DownloadLink, FileList, LifetimePicker, SecretText } from "@/components/SecretParts";
+import { CopyButton, LifetimePicker, SavedFiles, SecretText } from "@/components/SecretParts";
 import { Section } from "@/components/Section";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogActions } from "@/components/ui/dialog";
@@ -206,11 +206,8 @@ function Contents({ s }: { s: SecretDetails }) {
       {hasText && <Text id={s.id} />}
       {files.length > 0 && (
         <div className="space-y-2">
-          <FileList
-            files={files}
-            action={(f, n) => <DownloadLink href={`/api/secrets/${s.id}/files/${n}`} name={f.name} />}
-          />
-          <p className="text-muted-foreground text-[13px]">Downloading here doesn't count as a view.</p>
+          <SavedFiles files={files} path={(n) => `/api/secrets/${s.id}/files/${n}`} />
+          <p className="text-muted-foreground text-[13px]">Downloading or copying here doesn't count as a view.</p>
         </div>
       )}
     </section>

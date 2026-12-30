@@ -107,31 +107,18 @@ const pasteText = (name, type, bytes) =>
     document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: t, bubbles: true, cancelable: true }));
   })()`);
 const empty = () => pc.run(`navigator.clipboard.writeText("nothing yet")`);
-const copied = () =>
-  pc.run(`(async () => {
-    const [item] = await navigator.clipboard.read();
-    if (!item.types.includes("image/png")) return (await item.getType("text/plain")).text();
-    const b = await createImageBitmap(await item.getType("image/png"));
-    const g = new OffscreenCanvas(b.width, b.height).getContext("2d");
-    g.drawImage(b, 0, 0);
-    const colour = (x) => {
-      const [r, , bl] = g.getImageData(x, b.height / 2, 1, 1).data;
-      return r > 200 && bl < 50 ? "red" : bl > 200 && r < 50 ? "blue" : "?";
-    };
-    return [b.width, b.height, colour(5), colour(b.width - 5)].join(" ");
-  })()`);
 const button = (label) => pc.until(label, () => pc.run(`!!document.querySelector(${JSON.stringify(`[aria-label="${label}"]`)})`), 20);
 for (const type of ["png", "jpeg", "webp"]) {
   await pasteMade(`made.${type}`, `image/${type}`);
   await empty();
   await pc.click(`Copy made.${type}`);
   await button(`Copied made.${type}`);
-  check(`a ${type} is copied as a picture`, (await copied()) === "60 40 red blue");
+  check(`a ${type} is copied as a picture`, (await pc.copied()) === "60 40 red blue");
 }
 await pasteText("words.csv", "text/csv", Buffer.from("één,<b>twee</b>\n"));
 await pc.click("Copy words.csv");
 await button("Copied words.csv");
-check("a text file is copied as text", (await copied()) === "één,<b>twee</b>\n");
+check("a text file is copied as text", (await pc.copied()) === "één,<b>twee</b>\n");
 check("other files have no such button", !(await pc.run(`!!document.querySelector('[aria-label="Copy notes.bin"]')`)));
 
 // What can't be copied says so, and leaves the clipboard alone.
@@ -148,7 +135,7 @@ await pasteText("broken.png", "image/png", [1, 2, 3]);
 await pc.click("Copy broken.png");
 await pc.see("The browser didn't copy it. Download it instead.");
 await pc.click("Delete broken.png");
-check("the clipboard still has what it had", (await copied()) === "nothing yet");
+check("the clipboard still has what it had", (await pc.copied()) === "nothing yet");
 
 // Chrome allows a copy for 5 seconds after a click, and a big file takes longer than that.
 await pasteMade("slow.jpeg", "image/jpeg", [4000, 3000]);
@@ -162,7 +149,7 @@ await pc.send("Network.emulateNetworkConditions", {
 await pc.click("Copy slow.jpeg");
 await button("Copying… slow.jpeg");
 await button("Copied slow.jpeg");
-check("a slow one is copied too", (await copied()) === "4000 3000 red blue");
+check("a slow one is copied too", (await pc.copied()) === "4000 3000 red blue");
 // The desktop may ignore a window that was left meanwhile, so it must not say "Copied".
 await empty();
 await button("Copy slow.jpeg");
@@ -171,7 +158,7 @@ await button("Copying… slow.jpeg");
 await pc.run("document.hasFocus = () => false");
 await pc.see("It wasn't copied, as you left this window.", 20);
 await pc.run("delete document.hasFocus");
-check("nothing is copied after leaving the window", (await copied()) === "nothing yet");
+check("nothing is copied after leaving the window", (await pc.copied()) === "nothing yet");
 await pc.send("Network.emulateNetworkConditions", {
   offline: false,
   latency: 0,

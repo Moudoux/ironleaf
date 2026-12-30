@@ -156,6 +156,20 @@ export async function openPage({ width = 1280, height = 900, dark = false } = {}
         origin: APP,
         browserContextId,
       }),
+    /** What's on the clipboard: its text, or for a picture its size and the colours at its left and right. */
+    copied: () =>
+      run(`(async () => {
+        const [item] = await navigator.clipboard.read();
+        if (!item.types.includes("image/png")) return (await item.getType("text/plain")).text();
+        const b = await createImageBitmap(await item.getType("image/png"));
+        const g = new OffscreenCanvas(b.width, b.height).getContext("2d");
+        g.drawImage(b, 0, 0);
+        const colour = (x) => {
+          const [r, , bl] = g.getImageData(x, b.height / 2, 1, 1).data;
+          return r > 200 && bl < 50 ? "red" : bl > 200 && r < 50 ? "blue" : "?";
+        };
+        return [b.width, b.height, colour(5), colour(b.width - 5)].join(" ");
+      })()`),
     /** Makes the page believe its window is in front, or not. */
     focus: (on) => send("Emulation.setFocusEmulationEnabled", { enabled: on }),
     /** Picks files for an `<input type=file>`, by selector and absolute paths. */

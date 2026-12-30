@@ -3,10 +3,12 @@
 import { Check, Copy, Download, File } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 
+import { ErrorNote } from "@/components/Frame";
 import { DriftingLeaves } from "@/components/Leaf";
 import { Segmented } from "@/components/ui/choice";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { canCopy, useCopyFile } from "@/lib/copy";
 import { type Lifetime, PRESETS, UNITS, type Unit } from "@/lib/lifetime";
 import type { FileInfo } from "@/lib/types";
 import { fileSize } from "@/lib/utils";
@@ -65,29 +67,81 @@ export function SecretText({ text, label = "The secret" }: { text: string; label
   );
 }
 
-/** Files by name and size, each with something to do with it. */
-export function FileList({
-  files,
-  action,
-}: {
-  files: Pick<FileInfo, "name" | "size">[];
-  action: (file: Pick<FileInfo, "name" | "size">, n: number) => ReactNode;
-}) {
+type Listed = Pick<FileInfo, "name" | "size">;
+
+const LIST = "bg-background divide-y rounded-lg border";
+
+/** A file by name and size, with something to do with it. `below` is for what went wrong. */
+function FileRow({ file, action, below }: { file: Listed; action: ReactNode; below?: ReactNode }) {
   return (
-    <ul aria-label="Files" className="bg-background divide-y rounded-lg border">
+    <li>
+      <div className="flex min-h-12 items-center gap-3 py-2 pr-2 pl-3.5 text-sm">
+        <File className="text-muted-foreground size-4 shrink-0" />
+        <span className="min-w-0 flex-1">
+          {/* Never cut short, which could hide what kind of file it is. */}
+          <span className="block font-medium wrap-anywhere">{file.name}</span>
+          <span className="text-muted-foreground block text-[13px]">{fileSize(file.size)}</span>
+        </span>
+        {action}
+      </div>
+      {below}
+    </li>
+  );
+}
+
+/** Files that aren't sent yet. */
+export function FileList({ files, action }: { files: Listed[]; action: (file: Listed, n: number) => ReactNode }) {
+  return (
+    <ul aria-label="Files" className={LIST}>
       {files.map((f, n) => (
         // Two files can have one name, and their order never changes while they're shown.
-        <li key={n} className="flex min-h-12 items-center gap-3 py-2 pr-2 pl-3.5 text-sm">
-          <File className="text-muted-foreground size-4 shrink-0" />
-          <span className="min-w-0 flex-1">
-            {/* Never cut short, which could hide what kind of file it is. */}
-            <span className="block font-medium wrap-anywhere">{f.name}</span>
-            <span className="text-muted-foreground block text-[13px]">{fileSize(f.size)}</span>
-          </span>
-          {action(f, n)}
-        </li>
+        <FileRow key={n} file={f} action={action(f, n)} />
       ))}
     </ul>
+  );
+}
+
+/** Files on the server, to download or copy. `over`: no more can be started, but what runs may finish. */
+export function SavedFiles({
+  files,
+  path,
+  over = false,
+}: {
+  files: FileInfo[];
+  path: (n: number) => string;
+  over?: boolean;
+}) {
+  return (
+    <ul aria-label="Files" className={LIST}>
+      {files.map((f, n) => (
+        <SavedFile key={n} file={f} path={path(n)} over={over} />
+      ))}
+    </ul>
+  );
+}
+
+function SavedFile({ file, path, over }: { file: FileInfo; path: string; over: boolean }) {
+  // Here and not in the button, as one that goes away would stop the copy.
+  const { copy, state, error } = useCopyFile(path, file.type);
+  return (
+    <FileRow
+      file={file}
+      action={
+        !over && (
+          <div className="flex shrink-0 gap-2">
+            {canCopy(file) && <CopyFileButton name={file.name} state={state} onCopy={() => void copy()} />}
+            <DownloadLink href={path} name={file.name} />
+          </div>
+        )
+      }
+      below={
+        error && (
+          <div className="px-2 pb-2">
+            <ErrorNote error={error} />
+          </div>
+        )
+      }
+    />
   );
 }
 
@@ -95,7 +149,7 @@ export function FileList({
  * A plain link, so that the browser saves the file as it arrives and shows how far it is. On a
  * phone only its icon shows, which leaves the room to the file's name.
  */
-export function DownloadLink({ href, name }: { href: string; name: string }) {
+function DownloadLink({ href, name }: { href: string; name: string }) {
   return (
     <Button asChild variant="outline" size="sm">
       <a href={href} download aria-label={`Download ${name}`} title="Download">
@@ -106,7 +160,7 @@ export function DownloadLink({ href, name }: { href: string; name: string }) {
 }
 
 /** Beside `DownloadLink`, and like it only an icon on a phone. */
-export function CopyFileButton({
+function CopyFileButton({
   name,
   state,
   onCopy,

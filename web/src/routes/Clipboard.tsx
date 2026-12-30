@@ -3,7 +3,7 @@ import { type FormEvent, type ReactNode, useEffect, useEffectEvent, useId, useRe
 
 import { Camera } from "@/components/Camera";
 import { Back, ErrorNote, Loading } from "@/components/Frame";
-import { CopyButton, CopyFileButton, DownloadLink, FileList, Progress, SecretText } from "@/components/SecretParts";
+import { CopyButton, Progress, SavedFiles, SecretText } from "@/components/SecretParts";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/choice";
 import { Dialog, DialogActions } from "@/components/ui/dialog";
@@ -19,7 +19,6 @@ import {
   useRemoveClip,
   useSendFiles,
 } from "@/lib/clips";
-import { canCopy, useCopyFile } from "@/lib/copy";
 import { useFileDrop, useKeepOpen } from "@/lib/files";
 import { useNow } from "@/lib/secrets";
 import type { Clip } from "@/lib/types";
@@ -224,27 +223,12 @@ export function Clipboard({
 }
 
 function Entry({ clip, now }: { clip: Clip; now: number }) {
-  return clip.file ? <FileEntry clip={clip} file={clip.file} now={now} /> : <TextEntry clip={clip} now={now} />;
-}
-
-function FileEntry({ clip, file, now }: { clip: Clip; file: NonNullable<Clip["file"]>; now: number }) {
-  const path = `/api/clips/${clip.id}/file`;
-  const { copy, state, error } = useCopyFile(path, file.type);
-  return (
-    <Card clip={clip} now={now} name={file.name}>
-      <FileList
-        files={[{ name: file.name, size: clip.size }]}
-        action={(f) => (
-          <div className="flex shrink-0 gap-2">
-            {canCopy({ type: file.type, size: clip.size }) && (
-              <CopyFileButton name={f.name} state={state} onCopy={() => void copy()} />
-            )}
-            <DownloadLink href={path} name={f.name} />
-          </div>
-        )}
-      />
-      <ErrorNote error={error} />
+  return clip.file ? (
+    <Card clip={clip} now={now} name={clip.file.name}>
+      <SavedFiles files={[{ ...clip.file, size: clip.size }]} path={() => `/api/clips/${clip.id}/file`} />
     </Card>
+  ) : (
+    <TextEntry clip={clip} now={now} />
   );
 }
 

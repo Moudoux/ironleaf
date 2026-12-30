@@ -156,6 +156,8 @@ Other rules:
 - Text is shown as plain text with a copy button, with nothing rendered or turned into links.
 - Files are always sent as `application/octet-stream` attachments with `nosniff`. Their names lose
   control characters, slashes and marks that reverse text, which can disguise what a file is.
+- Pictures and text files can also be copied to the device's own clipboard, by the viewer and by the owner, as
+  section 17 describes. To the server that is a download: it needs the grant and is logged as one.
 - Before revealing, the page also says how many files there are and the size of everything.
 - A grant runs at most 20 downloads at once.
 

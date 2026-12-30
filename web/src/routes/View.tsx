@@ -7,7 +7,7 @@ import { type FormEvent, useId, useState } from "react";
 
 import { ErrorNote, Foot, Frame, Heading, LinkButton, Loading, ServerDown } from "@/components/Frame";
 import { DriftingLeaves, FallenLeaf, Leaf } from "@/components/Leaf";
-import { CopyButton, DownloadLink, FileList, SecretText } from "@/components/SecretParts";
+import { CopyButton, SavedFiles, SecretText } from "@/components/SecretParts";
 import { SignIn } from "@/components/SignIn";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -243,11 +243,10 @@ function Revealed({ secret }: { secret: Shown }) {
         )}
         {files > 0 && (
           <div className="mt-5 space-y-2 first:mt-0">
-            <FileList
+            <SavedFiles
               files={secret.files}
-              action={(f, n) =>
-                left > 0 && <DownloadLink href={`/api/link/views/${secret.view}/files/${n}`} name={f.name} />
-              }
+              path={(n) => `/api/link/views/${secret.view}/files/${n}`}
+              over={left <= 0}
             />
             <p className="text-muted-foreground text-[13px]">
               {left > 0

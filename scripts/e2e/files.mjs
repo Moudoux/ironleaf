@@ -1,5 +1,6 @@
 // Files through the real screens: picked, dropped, sent, and saved by the browser from a link, byte
-// for byte. Run it with `just e2e`.
+// for byte. Pictures are copied too. Run it with `just e2e`. With a directory as its argument, it also saves a
+// picture of the viewer's page there.
 
 import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -21,12 +22,24 @@ const huge = await make("huge.bin", 11 * 1024 * 1024);
 const owner = await openPage();
 await owner.goto(APP);
 check("the owner is signed in", await owner.signInAs("owner", "correct horse battery staple"));
+const jpeg = await owner.run(`(async () => {
+  const c = new OffscreenCanvas(60, 40);
+  const g = c.getContext("2d");
+  g.fillStyle = "#f00";
+  g.fillRect(0, 0, 30, 40);
+  g.fillStyle = "#00f";
+  g.fillRect(30, 0, 30, 40);
+  const bytes = await (await c.convertToBlob({ type: "image/jpeg" })).arrayBuffer();
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)));
+})()`);
+const photo = { path: `${dir}/photo.jpg`, name: "photo.jpg", data: Buffer.from(jpeg, "base64") };
+await writeFile(photo.path, photo.data);
 await owner.goto(`${APP}/new`);
 await owner.see("New secret");
 const submit = `[...document.querySelectorAll("button")].find((b) => b.type === "submit")`;
 check("nothing can't be shared", await owner.run(`${submit}.disabled`));
 
-await owner.pick("input[type=file]", [big.path, small.path]);
+await owner.pick("input[type=file]", [big.path, small.path, photo.path]);
 await owner.see("notes.txt");
 check("files need no text", !(await owner.run(`${submit}.disabled`)));
 await owner.pick("input[type=file]", [huge.path]);
@@ -78,13 +91,31 @@ const save = async (page, files) => {
 };
 await save(owner, [big]);
 
+/** A picture in a secret, to the device's own clipboard. */
+const copy = async (page) => {
+  await page.allowReadingClipboard();
+  await page.focus(true);
+  await page.run(`navigator.clipboard.writeText("nothing yet")`);
+  await page.click("Copy photo.jpg");
+  await page.until("it to be copied", () => page.run(`!!document.querySelector('[aria-label="Copied photo.jpg"]')`));
+  check("a picture is copied", (await page.copied()) === "60 40 red blue");
+  // Random bytes, so not a text.
+  await page.click("Copy notes.txt");
+  await page.see("This file can't be read, so it wasn't copied.");
+};
+await copy(owner);
+
 const visitor = await openPage({ width: 390, height: 800 });
 await visitor.goto(link);
-await visitor.see("It has 3 files, 30 MB in all.");
+await visitor.see("It has 4 files, 30 MB in all.");
 await visitor.see("You can reveal it only once");
 await visitor.click("Reveal the secret");
 await visitor.see("You can start downloading for another");
 await save(visitor, [big, small, empty, small]);
+await copy(visitor);
+const wide = await visitor.run("document.documentElement.scrollWidth");
+check("it fits a phone", wide <= 390);
+if (process.argv[2]) await visitor.screenshot(`${process.argv[2]}/view.png`);
 const cookies = await visitor.run("document.cookie");
 check("scripts can't see the grant", !cookies.includes("ironleaf_view"));
 
