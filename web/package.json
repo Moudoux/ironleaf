@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.6.0",
   "type": "module",
-  "packageManager": "pnpm@12.30.1",
+  "packageManager": "pnpm@12.31.0",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build && node scripts/precompress.mjs dist",
@@ -30,6 +30,6 @@
     "oxlint": "^1.99.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.1.2",
-    "vite": "^8.4.5"
+    "vite": "^8.4.6"
   }
 }

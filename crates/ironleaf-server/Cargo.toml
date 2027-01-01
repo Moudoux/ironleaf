@@ -34,7 +34,7 @@ serde = { version = "1.0.230", default-features = false, features = ["std", "der
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 sha2 = { version = "0.11.3", default-features = false }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "derive"] }
-thiserror = { version = "2.0.23", default-features = false, features = ["std"] }
+thiserror = { version = "2.0.24", default-features = false, features = ["std"] }
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
 tower-http = { version = "0.7.1", default-features = false, features = ["fs"] }
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }

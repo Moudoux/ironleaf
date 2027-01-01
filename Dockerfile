@@ -15,7 +15,7 @@ ARG XX_VERSION=1.10.0
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS web
 WORKDIR /web
 # Keep in step with "packageManager" in web/package.json.
-RUN npm install -g pnpm@12.30.1
+RUN npm install -g pnpm@12.31.0
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile
