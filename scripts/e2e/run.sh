@@ -11,7 +11,7 @@ export LC_ALL=C.UTF-8
 mkdir -p scratch
 dir=$(mktemp -d "$PWD/scratch/e2e.XXXXXX")
 # The scripts have the same ones, in cdp.mjs.
-APP_URL=http://localhost:8099 PROVIDER_PORT=8098 CHROME_PORT=9333
+APP_URL=http://localhost:8099 PROVIDER_PORT=8098 CHROME_PORT=9343
 pids=()
 cleanup() {
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
@@ -31,6 +31,11 @@ IRONLEAF_DEV=1 IRONLEAF_LISTEN=127.0.0.1:8099 IRONLEAF_PUBLIC_URL=$APP_URL IRONL
   IRONLEAF_WEB_DIR=web/dist IRONLEAF_OIDC_ISSUER=http://localhost:$PROVIDER_PORT \
   IRONLEAF_OIDC_CLIENT_ID=ironleaf IRONLEAF_MAX_SECRET_MB=40 IRONLEAF_MIN_FREE_GB=0 "$server" serve >"$dir/server.log" 2>&1 &
 pids+=($!)
+# A Chrome that's there already would be driven instead of ours, and its tabs hang in the background.
+if curl -s -o /dev/null "http://127.0.0.1:$CHROME_PORT/json/version"; then
+  echo "another Chrome already answers on port $CHROME_PORT" >&2
+  exit 1
+fi
 google-chrome-stable --headless=new --remote-debugging-port=$CHROME_PORT --user-data-dir="$dir/chrome" \
   --no-first-run --disable-gpu --use-fake-device-for-media-stream about:blank >"$dir/chrome.log" 2>&1 &
 pids+=($!)

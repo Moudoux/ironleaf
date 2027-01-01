@@ -4,7 +4,7 @@
 // As in run.sh. Not from the environment, which the sandbox around node clears.
 export const APP = "http://localhost:8099";
 export const PROVIDER_PORT = 8098;
-const CHROME_PORT = 9333;
+const CHROME_PORT = 9343;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** A new window with its own cookies and storage. */
